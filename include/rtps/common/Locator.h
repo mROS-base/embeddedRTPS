@@ -82,6 +82,7 @@ struct FullLengthLocator {
     } else {
       ucdr_serialize_array_uint8_t(&buffer, reinterpret_cast<uint8_t *>(this),
                                    sizeof(FullLengthLocator));
+      return true;
     }
   }
 
@@ -147,7 +148,10 @@ struct LocatorIPv4 {
   uint32_t port = LOCATOR_PORT_INVALID;
 
   LocatorIPv4() = default;
-  LocatorIPv4(const FullLengthLocator &locator) {
+  // Intentionally implicit: narrowing a FullLengthLocator to its IPv4 view is a
+  // core idiom across the RTPS discovery/domain code (ReaderProxy/WriterProxy
+  // construction, TopicData compression). Making it explicit breaks those sites.
+  LocatorIPv4(const FullLengthLocator &locator) { // NOLINT(google-explicit-constructor)
     address[0] = locator.address[12];
     address[1] = locator.address[13];
     address[2] = locator.address[14];

@@ -33,6 +33,9 @@ namespace rtps {
 
 template <class TYPE, uint32_t SIZE> class MemoryPool {
 public:
+  static_assert(SIZE > 0 && SIZE <= UINT8_MAX,
+                "MemoryPool's compact iterator requires 1..255 elements");
+
   template <typename IT_TYPE> class MemoryPoolIterator {
   public:
     using iterator_category = std::input_iterator_tag;
@@ -105,17 +108,17 @@ public:
       return false;
     }
     for (uint8_t bucket = 0; bucket < sizeof(m_bitMap); ++bucket) {
-      if (bucket != 0xFF) {
-        uint8_t byte = m_bitMap[bucket];
-        for (uint8_t bit = 0; bit < 8; ++bit) {
-          if (!(byte & 1)) {
-            m_bitMap[bucket] |= 1 << bit;
-            m_data[bucket * 8 + bit] = data;
-            ++m_numElements;
-            return true;
-          }
-          byte = byte >> 1;
+      uint8_t byte = m_bitMap[bucket];
+      for (uint8_t bit = 0; bit < 8; ++bit) {
+        if (!(byte & 1)) {
+          m_bitMap[bucket] = static_cast<uint8_t>(
+              m_bitMap[bucket] |
+              static_cast<uint8_t>(uint8_t{1} << bit));
+          m_data[bucket * 8 + bit] = data;
+          ++m_numElements;
+          return true;
         }
+        byte = byte >> 1;
       }
     }
     return false;
@@ -142,7 +145,10 @@ public:
             it.m_bit &
             uint8_t{
                 7}; // 7 sets all bits above and including the one for 8 to 0
-        m_bitMap[bucket] &= ~(static_cast<uint8_t>(1) << pos);
+        m_bitMap[bucket] = static_cast<uint8_t>(
+            m_bitMap[bucket] &
+            static_cast<uint8_t>(
+                ~(static_cast<uint8_t>(uint8_t{1} << pos))));
         --m_numElements;
         retcode = true;
       }
