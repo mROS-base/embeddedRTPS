@@ -42,19 +42,86 @@ using rtps::StatelessReader;
 
 void StatelessReader::init(const TopicData &attributes) {
   m_attributes = attributes;
-  m_is_initialized_ = true;
   if (sys_mutex_new(&m_mutex) != ERR_OK) {
     SLR_LOG("Failed to create mutex.\n");
+    return;
   }
+  m_is_initialized_ = true;
 }
 
 void StatelessReader::newChange(const ReaderCacheChange &cacheChange) {
-  if (m_callback != nullptr) {
-    m_callback(m_callee, cacheChange);
+  if (!readerPayloadSupported(
+          cacheChange.getData(), cacheChange.getDataSize()) ||
+      (isUserReader() &&
+       !mros2UserCdrPayloadSupported(
+           cacheChange.getData(), cacheChange.getDataSize()))) {
+    Lock lock(m_mutex);
+    ++m_unsupportedPayloadDropCount;
+      return;
   }
+  ddsReaderPayloadValidator_fp payloadValidator = nullptr;
+  void *payloadValidatorCallee = nullptr;
+  {
+    Lock lock(m_mutex);
+    payloadValidator = m_payloadValidator;
+    payloadValidatorCallee = m_payloadValidatorCallee;
+  }
+  if (payloadValidator != nullptr &&
+      !payloadValidator(payloadValidatorCallee, cacheChange)) {
+    Lock lock(m_mutex);
+    ++m_unsupportedPayloadDropCount;
+    return;
+  }
+  ddsReaderCallback_fp callback = nullptr;
+  void *callee = nullptr;
+  {
+    Lock lock(m_mutex);
+    if (m_callback == nullptr) {
+      return;
+    }
+    callback = m_callback;
+    callee = m_callee;
+
+    bool matched = false;
+    for (auto &proxy : m_proxies) {
+      if (!(proxy.remoteWriterGuid == cacheChange.writerGuid)) {
+        continue;
+      }
+      matched = true;
+      if (!admitBestEffortSequence(cacheChange.sn, proxy.expectedSN,
+                                   proxy.expectedSequenceExhausted)) {
+        ++m_outOfOrderDropCount;
+        return;
+      }
+      break;
+    }
+
+    if (!matched && isUserReader()) {
+      if (!readerMayDeliverBeforeMatch(m_attributes.durabilityKind,
+                                       m_attributes.reliabilityKind)) {
+        ++m_unmatchedWriterDropCount;
+        return;
+      }
+      PendingWriterState *pending =
+          findOrAddPendingWriter(cacheChange.writerGuid);
+      if (pending == nullptr) {
+        ++m_unmatchedWriterDropCount;
+        return;
+      }
+      if (!admitBestEffortSequence(cacheChange.sn, pending->nextSN,
+                                   pending->sequenceExhausted)) {
+        ++m_outOfOrderDropCount;
+        return;
+      }
+      ++m_acceptedBeforeMatchCount;
+    }
+    ++m_receivedCount;
+  }
+  callback(callee, cacheChange);
 }
 
 void StatelessReader::registerCallback(ddsReaderCallback_fp cb, void *callee) {
+  Lock lock(m_mutex);
   if (cb != nullptr) {
     m_callback = cb;
     m_callee = callee; // It's okay if this is null
@@ -65,13 +132,49 @@ void StatelessReader::registerCallback(ddsReaderCallback_fp cb, void *callee) {
   }
 }
 
+void StatelessReader::registerPayloadValidator(
+    ddsReaderPayloadValidator_fp validator, void *callee) {
+  Lock lock(m_mutex);
+  m_payloadValidator = validator;
+  m_payloadValidatorCallee = callee;
+}
+
 bool StatelessReader::addNewMatchedWriter(const WriterProxy &newProxy) {
 #if (SLR_VERBOSE && RTPS_GLOBAL_VERBOSE)
   SLR_LOG("Adding WriterProxy");
   printGuid(newProxy.remoteWriterGuid);
   printf("\n");
 #endif
-  return m_proxies.add(newProxy);
+  Lock lock(m_mutex);
+  for (const auto &proxy : m_proxies) {
+    if (proxy.remoteWriterGuid == newProxy.remoteWriterGuid) {
+      return false;
+    }
+  }
+  WriterProxy proxy = newProxy;
+  if (isUserReader()) {
+    applyPendingWriterState(proxy);
+  }
+  const bool added = m_proxies.add(proxy);
+  if (added) {
+    removePendingWriter(proxy.remoteWriterGuid);
+  }
+  return added;
+}
+
+bool StatelessReader::knowWriterId(const Guid_t &guid) {
+  Lock lock(m_mutex);
+  for (const auto &proxy : m_proxies) {
+    if (proxy.remoteWriterGuid == guid) {
+      return true;
+    }
+  }
+  return false;
+}
+
+uint32_t StatelessReader::getNumMatchedWriters() {
+  Lock lock(m_mutex);
+  return m_proxies.getNumElements();
 }
 
 void StatelessReader::removeWriter(const Guid_t &guid) {
@@ -84,6 +187,7 @@ void StatelessReader::removeWriter(const Guid_t &guid) {
   };
 
   m_proxies.remove(thunk, &isElementToRemove);
+  removePendingWriter(guid);
 }
 
 void StatelessReader::removeWriterOfParticipant(
@@ -97,6 +201,7 @@ void StatelessReader::removeWriterOfParticipant(
   };
 
   m_proxies.remove(thunk, &isElementToRemove);
+  removePendingWritersOfParticipant(guidPrefix);
 }
 
 bool StatelessReader::onNewHeartbeat(const SubmessageHeartbeat &,
