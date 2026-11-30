@@ -47,11 +47,22 @@ struct TopicData {
   DurabilityKind_t durabilityKind;
   FullLengthLocator unicastLocator;
   FullLengthLocator multicastLocator;
+  // QoS policies (for SEDP advertisement)
+  uint32_t deadlineSec = 0x7FFFFFFF;     // INFINITE
+  uint32_t deadlineFraction = 0xFFFFFFFF;  // seconds / 2^32; INFINITE
+  uint32_t lifespanSec = 0x7FFFFFFF;
+  uint32_t lifespanFraction = 0xFFFFFFFF;
+  uint32_t livelinessSec = 0x7FFFFFFF;
+  uint32_t livelinessFraction = 0xFFFFFFFF;
+  uint32_t historyKind = 0;   // 0 = KEEP_LAST, 1 = KEEP_ALL
+  uint32_t historyDepth = 0;  // 0 = unspecified
+  uint32_t maxSamples = 0;  // 0 = unlimited
+  uint32_t maxBytes = 0;    // 0 = unlimited
 
   TopicData()
       : endpointGuid(GUID_UNKNOWN), typeName{'\0'}, topicName{'\0'},
         reliabilityKind(ReliabilityKind_t::BEST_EFFORT),
-        durabilityKind(DurabilityKind_t::TRANSIENT_LOCAL) {
+        durabilityKind(DurabilityKind_t::VOLATILE) {  // Use VOLATILE to match ROS2 defaults.
     rtps::FullLengthLocator someLocator =
         rtps::FullLengthLocator::createUDPv4Locator(
             192, 168, 0, 42, rtps::getUserUnicastPort(0));
@@ -62,7 +73,7 @@ struct TopicData {
   TopicData(Guid_t guid, ReliabilityKind_t reliability, FullLengthLocator loc)
       : endpointGuid(guid), typeName{'\0'}, topicName{'\0'},
         reliabilityKind(reliability),
-        durabilityKind(DurabilityKind_t::TRANSIENT_LOCAL), unicastLocator(loc) {
+        durabilityKind(DurabilityKind_t::VOLATILE), unicastLocator(loc) {  // Use VOLATILE to match ROS2 defaults.
   }
 
   bool matchesTopicOf(const TopicData &other);
@@ -79,9 +90,20 @@ struct TopicDataCompressed {
   DurabilityKind_t durabilityKind;
   LocatorIPv4 unicastLocator;
   LocatorIPv4 multicastLocator;
+  // QoS policies
+  uint32_t deadlineSec = 0x7FFFFFFF;
+  uint32_t deadlineFraction = 0xFFFFFFFF;
+  uint32_t lifespanSec = 0x7FFFFFFF;
+  uint32_t lifespanFraction = 0xFFFFFFFF;
+  uint32_t livelinessSec = 0x7FFFFFFF;
+  uint32_t livelinessFraction = 0xFFFFFFFF;
+  uint32_t historyKind = 0;
+  uint32_t historyDepth = 0;
+  uint32_t maxSamples = 0;
+  uint32_t maxBytes = 0;
 
   TopicDataCompressed() = default;
-  TopicDataCompressed(const TopicData &topic_data) {
+  explicit TopicDataCompressed(const TopicData &topic_data) {
     endpointGuid = topic_data.endpointGuid;
     topicHash =
         hashCharArray(topic_data.topicName, Config::MAX_TOPICNAME_LENGTH);
@@ -90,6 +112,16 @@ struct TopicDataCompressed {
     durabilityKind = topic_data.durabilityKind;
     unicastLocator = topic_data.unicastLocator;
     multicastLocator = topic_data.multicastLocator;
+    deadlineSec = topic_data.deadlineSec;
+    deadlineFraction = topic_data.deadlineFraction;
+    lifespanSec = topic_data.lifespanSec;
+    lifespanFraction = topic_data.lifespanFraction;
+    livelinessSec = topic_data.livelinessSec;
+    livelinessFraction = topic_data.livelinessFraction;
+    historyKind = topic_data.historyKind;
+    historyDepth = topic_data.historyDepth;
+    maxSamples = topic_data.maxSamples;
+    maxBytes = topic_data.maxBytes;
   }
 
   bool matchesTopicOf(const TopicData &topic_data) const;
