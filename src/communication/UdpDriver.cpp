@@ -132,16 +132,20 @@ bool UdpDriver::sendPacket(const UdpConnection &conn, ip4_addr_t &destAddr,
   return true;
 }
 
-void UdpDriver::sendPacket(PacketInfo &packet) {
+bool UdpDriver::sendPacket(PacketInfo &packet) {
+  if (packet.buffer.firstElement == nullptr) {
+    UDP_DRIVER_LOG("Refusing to transmit an empty packet\n");
+    return false;
+  }
   auto p_conn = createUdpConnection(packet.srcPort);
   if (p_conn == nullptr) {
     ;
 
     UDP_DRIVER_LOG("Failed to create connection on port %u \n", packet.srcPort);
 
-    return;
+    return false;
   }
 
-  sendPacket(*p_conn, packet.destAddr, packet.destPort,
-             *packet.buffer.firstElement);
+  return sendPacket(*p_conn, packet.destAddr, packet.destPort,
+                    *packet.buffer.firstElement);
 }
