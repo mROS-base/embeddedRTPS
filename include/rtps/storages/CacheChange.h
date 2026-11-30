@@ -31,17 +31,41 @@ Author: i11 - Embedded Software, RWTH Aachen University
 
 namespace rtps {
 struct CacheChange {
+  enum class SerializerOperation {
+    RESET,
+    NEXT_FRAGMENT,
+  };
+
   ChangeKind_t kind = ChangeKind_t::INVALID;
   SequenceNumber_t sequenceNumber = SEQUENCENUMBER_UNKNOWN;
   PBufWrapper data{};
   typedef std::pair<uint8_t *, DataSize_t> SerializedBuf;
-  typedef std::function<SerializedBuf()> SerializerCallback;
+  typedef std::function<SerializedBuf(SerializerOperation)> SerializerCallback;
   SerializerCallback serializerCallback = nullptr;
-  FragDataSize_t sizeToBeSerialized;
+  FragDataSize_t sizeToBeSerialized = 0;
+  uint32_t timestampMs = 0; // For Lifespan QoS: time of creation in ms
 
   CacheChange() = default;
   CacheChange(ChangeKind_t kind, SequenceNumber_t sequenceNumber)
       : kind(kind), sequenceNumber(sequenceNumber){};
+
+  void resetSerializer() const {
+    if (serializerCallback) {
+      serializerCallback(SerializerOperation::RESET);
+    }
+  }
+
+  bool hasValidSerializationContract() const {
+    return serializerCallback ? sizeToBeSerialized != 0
+                              : sizeToBeSerialized == 0;
+  }
+
+  bool isAdmissibleToHistory() const {
+    const bool hasPayload =
+        serializerCallback ? sizeToBeSerialized != 0 : data.spaceUsed() != 0;
+    return kind != ChangeKind_t::INVALID && hasValidSerializationContract() &&
+           hasPayload;
+  }
 };
 } // namespace rtps
 

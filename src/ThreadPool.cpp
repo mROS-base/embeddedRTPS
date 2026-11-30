@@ -31,13 +31,13 @@ Author: i11 - Embedded Software, RWTH Aachen University
 
 using rtps::ThreadPool;
 
-#define THREAD_POOL_VERBOSE 0
-#if THREAD_POOL_VERBOSE && RTPS_GLOBAL_VERBOSE
-#define THREAD_POOL_LOG(...)
-if (true) {
-  printf("[ThreadPool] ");
-  printf(__VA_ARGS__);
-  printf("\n");
+#define THREAD_POOL_VERBOSE 0  // Keep hardware validation workflow output focused; enable only for low-level RTPS debugging.
+#if THREAD_POOL_VERBOSE
+#define THREAD_POOL_LOG(...) \
+if (true) { \
+  printf("[ThreadPool] "); \
+  printf(__VA_ARGS__); \
+  printf("\n"); \
 }
 #else
 #define THREAD_POOL_LOG(...) //
@@ -46,7 +46,8 @@ if (true) {
 ThreadPool::ThreadPool(receiveJumppad_fp receiveCallback, void *callee)
     : m_receiveJumppad(receiveCallback), m_callee(callee) {
 
-  if (!m_queueOutgoing.init() || !m_queueIncoming.init()) {
+  if (!m_queueOutgoing.init() || !m_queueRetry.init() ||
+      !m_queueIncoming.init()) {
     return;
   }
   err_t inputErr = sys_sem_new(&m_readerNotificationSem, 0);
@@ -116,6 +117,12 @@ void ThreadPool::stopThreads() {
 
 void ThreadPool::clearQueues() {
   m_queueOutgoing.clear();
+  Writer *retry = nullptr;
+  while (m_queueRetry.moveFirstInto(retry)) {
+    if (retry != nullptr) {
+      retry->clearRetryQueued();
+    }
+  }
   m_queueIncoming.clear();
 }
 
@@ -126,6 +133,21 @@ bool ThreadPool::addWorkload(Writer *workload) {
   }
 
   return res;
+}
+
+bool ThreadPool::addRetryWorkload(Writer *workload) {
+  if (workload == nullptr) {
+    return false;
+  }
+  if (!workload->tryMarkRetryQueued()) {
+    return true;
+  }
+  if (!m_queueRetry.moveElementIntoBuffer(std::move(workload))) {
+    workload->clearRetryQueued();
+    return false;
+  }
+  sys_sem_signal(&m_writerNotificationSem);
+  return true;
 }
 
 bool ThreadPool::addNewPacket(PacketInfo &&packet) {
@@ -150,8 +172,13 @@ void ThreadPool::writerThreadFunction(void *arg) {
 
 void ThreadPool::doWriterWork() {
   while (m_running) {
-    Writer *workload;
-    auto isWorkToDo = m_queueOutgoing.moveFirstInto(workload);
+    Writer *workload = nullptr;
+    auto isWorkToDo = m_queueRetry.moveFirstInto(workload);
+    if (isWorkToDo && workload != nullptr) {
+      workload->clearRetryQueued();
+    } else {
+      isWorkToDo = m_queueOutgoing.moveFirstInto(workload);
+    }
     if (!isWorkToDo) {
       sys_sem_wait(&m_writerNotificationSem);
       continue;
@@ -163,6 +190,12 @@ void ThreadPool::doWriterWork() {
 
 void ThreadPool::readCallback(void *args, udp_pcb *target, pbuf *pbuf,
                               const ip_addr_t * /*addr*/, Ip4Port_t port) {
+  if (args == nullptr || target == nullptr || pbuf == nullptr) {
+    if (pbuf != nullptr) {
+      pbuf_free(pbuf);
+    }
+    return;
+  }
   auto &pool = *static_cast<ThreadPool *>(args);
 
   PacketInfo packet;
@@ -170,10 +203,21 @@ void ThreadPool::readCallback(void *args, udp_pcb *target, pbuf *pbuf,
   // TODO This is a workaround for chained pbufs caused by hardware limitations,
   // not a general fix
   if (pbuf->next != nullptr) {
-    struct pbuf *test = pbuf_alloc(PBUF_RAW, pbuf->tot_len, PBUF_POOL);
-    pbuf_copy(test, pbuf);
+    THREAD_POOL_LOG("Handling chained pbuf, tot_len=%d", pbuf->tot_len);
+    pool.m_rxStats.chainedPbufs++;  // Track chained pbuf occurrences
+    struct pbuf *linear = pbuf_alloc(PBUF_RAW, pbuf->tot_len, PBUF_RAM);
+    if (linear == nullptr || linear->next != nullptr ||
+        pbuf_copy(linear, pbuf) != ERR_OK) {
+      if (linear != nullptr) {
+        pbuf_free(linear);
+      }
+      pbuf_free(pbuf);
+      pool.m_rxStats.packetsDropped++;
+      THREAD_POOL_LOG("ThreadPool: failed to linearize chained pbuf");
+      return;
+    }
     pbuf_free(pbuf);
-    pbuf = test;
+    pbuf = linear;
   }
 
   packet.destAddr = {0}; // not relevant
@@ -181,8 +225,14 @@ void ThreadPool::readCallback(void *args, udp_pcb *target, pbuf *pbuf,
   packet.srcPort = port;
   packet.buffer = PBufWrapper{pbuf};
 
+  THREAD_POOL_LOG("Received packet: srcPort=%d, destPort=%d, len=%d", port, target->local_port, pbuf->tot_len);
+
   if (!pool.addNewPacket(std::move(packet))) {
-    THREAD_POOL_LOG("ThreadPool: dropped packet\n");
+    THREAD_POOL_LOG("ThreadPool: dropped packet (queue full)");
+    pool.m_rxStats.packetsDropped++;
+  } else {
+    THREAD_POOL_LOG("Packet added to queue successfully");
+    pool.m_rxStats.packetsReceived++;
   }
 }
 
@@ -198,17 +248,36 @@ void ThreadPool::readerThreadFunction(void *arg) {
 }
 
 void ThreadPool::doReaderWork() {
+  THREAD_POOL_LOG("ReaderThread started");
 
   while (m_running) {
     PacketInfo packet;
     auto isWorkToDo = m_queueIncoming.moveFirstInto(packet);
     if (!isWorkToDo) {
+      THREAD_POOL_LOG("ReaderThread waiting for packet...");
       sys_sem_wait(&m_readerNotificationSem);
+      THREAD_POOL_LOG("ReaderThread woke up");
       continue;
     }
 
+    THREAD_POOL_LOG("ReaderThread processing packet from port %d", packet.srcPort);
     m_receiveJumppad(m_callee, const_cast<const PacketInfo &>(packet));
+    THREAD_POOL_LOG("ReaderThread finished processing packet");
   }
+
+  THREAD_POOL_LOG("ReaderThread exiting");
+}
+
+void ThreadPool::printRxStats() const {
+  uint32_t total = m_rxStats.packetsReceived + m_rxStats.packetsDropped;
+  float dropRate = total > 0 ? (100.0f * m_rxStats.packetsDropped / total) : 0.0f;
+
+  printf("\n[ThreadPool RxStats]\n");
+  printf("  Packets Received: %u\n", m_rxStats.packetsReceived);
+  printf("  Packets Dropped:  %u (%.2f%%)\n", m_rxStats.packetsDropped, dropRate);
+  printf("  Chained pbufs:    %u\n", m_rxStats.chainedPbufs);
+  printf("  Queue Depth Max:  %u\n", m_rxStats.queueDepthMax);
+  printf("\n");
 }
 
 #undef THREAD_POOL_VERBOSE
