@@ -45,8 +45,11 @@ public:
   void registerOnNewSubscriberMatchedCallback(void (*callback)(void *arg),
                                               void *args);
   void removeUnmatchedEntitiesOfParticipant(const GuidPrefix_t &guidPrefix);
+  // Legacy names: these now report the bounded discovered-endpoint
+  // registries, which intentionally retain endpoints after matching.
   uint32_t getNumRemoteUnmatchedReaders();
   uint32_t getNumRemoteUnmatchedWriters();
+  void tryMatchUnmatchedEndpoints();
 
 protected: // For testing purposes
   void onNewPublisher(const TopicData &writerData);
@@ -66,12 +69,9 @@ private:
    */
   MemoryPool<TopicDataCompressed, Config::MAX_NUM_UNMATCHED_REMOTE_WRITERS>
       m_unmatchedRemoteWriters;
-  size_t m_numUnmatchedRemoteWriters = 0;
   MemoryPool<TopicDataCompressed, Config::MAX_NUM_UNMATCHED_REMOTE_READERS>
       m_unmatchedRemoteReaders;
-  size_t m_numMatchedRemoteReaders = 0;
 
-  void tryMatchUnmatchedEndpoints();
   void addUnmatchedRemoteWriter(const TopicData &writerData);
   void addUnmatchedRemoteReader(const TopicData &readerData);
 
