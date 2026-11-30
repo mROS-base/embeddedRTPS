@@ -24,6 +24,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 
 #include "rtps/entities/Participant.h"
 
+#include "rtps/entities/MatchedReaderDispatch.h"
 #include "rtps/entities/Reader.h"
 #include "rtps/entities/Writer.h"
 #include "rtps/messages/MessageReceiver.h"
@@ -152,9 +153,138 @@ rtps::Reader *Participant::getReader(EntityId_t id) const {
 }
 
 rtps::Reader *Participant::getReaderByWriterId(const Guid_t &guid) const {
+  // First pass: find reader with matching WriterProxy (StatefulReader/StatelessReader)
   for (uint8_t i = 0; i < m_numReaders; ++i) {
     if (m_readers[i]->knowWriterId(guid)) {
       return m_readers[i];
+    }
+  }
+  // Second pass: lookup table (SEDP-matched but knowWriterId() missed)
+  Reader *lookupResult = lookupReaderByWriterGuid(guid);
+  if (lookupResult != nullptr) {
+    return lookupResult;
+  }
+  // Third pass: sole-user-Reader fallback (no SEDP match at all).
+  // DATA carries no topic name, so choosing one of multiple unmatched Readers
+  // would violate topic isolation. Built-in Readers are never candidates.
+  if (!Config::ALLOW_UNMATCHED_USER_READER_FALLBACK) {
+    return nullptr;
+  }
+  return selectSoleEligibleReader(
+      m_readers, m_numReaders, [](Reader &candidate) {
+        const EntityKind_t kind =
+            candidate.m_attributes.endpointGuid.entityId.entityKind;
+        const bool userReader =
+            kind == EntityKind_t::USER_DEFINED_READER_WITH_KEY ||
+            kind == EntityKind_t::USER_DEFINED_READER_WITHOUT_KEY;
+        return userReader && candidate.isInitialized() &&
+               candidate.getNumMatchedWriters() == 0;
+      });
+}
+
+uint32_t Participant::deliverChangeToReaders(
+    const ReaderCacheChange &change) {
+  uint32_t delivered = dispatchMatchedReaders(
+      m_readers, m_numReaders,
+      [&](Reader &reader) { return reader.knowWriterId(change.writerGuid); },
+      [&](Reader &reader) { reader.newChange(change); });
+  if (delivered == 0) {
+    Reader *fallback = getReaderByWriterId(change.writerGuid);
+    if (fallback != nullptr) {
+      fallback->newChange(change);
+      delivered = 1;
+    }
+  }
+  return delivered;
+}
+
+uint32_t Participant::deliverHeartbeatToReaders(
+    const SubmessageHeartbeat &heartbeat,
+    const GuidPrefix_t &sourcePrefix) {
+  const Guid_t writerGuid{sourcePrefix, heartbeat.writerId};
+  uint32_t routed = dispatchMatchedReaders(
+      m_readers, m_numReaders,
+      [&](Reader &reader) { return reader.knowWriterId(writerGuid); },
+      [&](Reader &reader) {
+        reader.onNewHeartbeat(heartbeat, sourcePrefix);
+      });
+  if (routed == 0) {
+    Reader *fallback = getReaderByWriterId(writerGuid);
+    if (fallback != nullptr) {
+      fallback->onNewHeartbeat(heartbeat, sourcePrefix);
+      routed = 1;
+    }
+  }
+  return routed;
+}
+
+uint32_t Participant::deliverGapToReaders(
+    const SubmessageGap &gap, const GuidPrefix_t &sourcePrefix) {
+  const Guid_t writerGuid{sourcePrefix, gap.writerId};
+  uint32_t delivered = 0;
+  const uint32_t matched = dispatchMatchedReaders(
+      m_readers, m_numReaders,
+      [&](Reader &reader) { return reader.knowWriterId(writerGuid); },
+      [&](Reader &reader) {
+        if (reader.onNewGap(gap, sourcePrefix)) {
+          ++delivered;
+        }
+      });
+  if (matched == 0) {
+    Reader *fallback = getReaderByWriterId(writerGuid);
+    if (fallback != nullptr && fallback->onNewGap(gap, sourcePrefix)) {
+      delivered = 1;
+    }
+  }
+  return delivered;
+}
+
+void Participant::addWriterToReaderMapping(const Guid_t &writerGuid,
+                                          Reader *reader) {
+  if (reader == nullptr) {
+    return;
+  }
+  // Check if mapping already exists
+  for (uint8_t i = 0; i < m_numWriterReaderMappings; ++i) {
+    if (m_writerReaderMappings[i].writerGuid == writerGuid) {
+      m_writerReaderMappings[i].reader = reader;
+      return;
+    }
+  }
+  // Add new mapping
+  if (m_numWriterReaderMappings < MAX_WRITER_READER_MAPPINGS) {
+    m_writerReaderMappings[m_numWriterReaderMappings++] = {writerGuid, reader};
+    PARTICIPANT_LOG("Added writer→reader mapping: writer=[%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x%02x.%02x%02x%02x]\n",
+                    writerGuid.prefix.id[0], writerGuid.prefix.id[1],
+                    writerGuid.prefix.id[2], writerGuid.prefix.id[3],
+                    writerGuid.prefix.id[4], writerGuid.prefix.id[5],
+                    writerGuid.prefix.id[6], writerGuid.prefix.id[7],
+                    writerGuid.prefix.id[8], writerGuid.prefix.id[9],
+                    writerGuid.prefix.id[10],
+                    writerGuid.entityId.entityKey[0],
+                    writerGuid.entityId.entityKey[1],
+                    writerGuid.entityId.entityKey[2]);
+  }
+}
+
+void Participant::removeWriterToReaderMappings(const GuidPrefix_t &guidPrefix) {
+  uint8_t writeIdx = 0;
+  for (uint8_t readIdx = 0; readIdx < m_numWriterReaderMappings; ++readIdx) {
+    if (m_writerReaderMappings[readIdx].writerGuid.prefix != guidPrefix) {
+      if (writeIdx != readIdx) {
+        m_writerReaderMappings[writeIdx] = m_writerReaderMappings[readIdx];
+      }
+      ++writeIdx;
+    }
+  }
+  m_numWriterReaderMappings = writeIdx;
+}
+
+rtps::Reader *
+Participant::lookupReaderByWriterGuid(const Guid_t &writerGuid) const {
+  for (uint8_t i = 0; i < m_numWriterReaderMappings; ++i) {
+    if (m_writerReaderMappings[i].writerGuid == writerGuid) {
+      return m_writerReaderMappings[i].reader;
     }
   }
   return nullptr;
@@ -238,6 +368,12 @@ void Participant::removeAllEntitiesOfParticipant(const GuidPrefix_t &prefix) {
   for (auto i = 0; i < m_numReaders; i++) {
     m_readers[i]->removeWriterOfParticipant(prefix);
   }
+
+  removeWriterToReaderMappings(prefix);
+}
+
+void Participant::tryMatchDiscoveredEndpoints() {
+  m_sedpAgent.tryMatchUnmatchedEndpoints();
 }
 
 const rtps::ParticipantProxyData *
@@ -296,7 +432,7 @@ bool Participant::checkAndResetHeartbeats() {
   PARTICIPANT_LOG("Have %u remote participants\n",
                   (unsigned int)m_remoteParticipants.getNumElements());
   PARTICIPANT_LOG(
-      "Unmatched remote writers/readers, %u / %u\n",
+      "Bounded discovered remote writers/readers, %u / %u\n",
       static_cast<unsigned int>(m_sedpAgent.getNumRemoteUnmatchedWriters()),
       static_cast<unsigned int>(m_sedpAgent.getNumRemoteUnmatchedReaders()));
   for (auto &remote : m_remoteParticipants) {

@@ -35,6 +35,9 @@ namespace rtps {
 
 class Writer;
 class Reader;
+class ReaderCacheChange;
+struct SubmessageHeartbeat;
+struct SubmessageGap;
 
 class Participant {
 public:
@@ -81,12 +84,34 @@ public:
   //! (Probably) Thread safe if readers cannot be removed
   Reader *getReader(EntityId_t id) const;
   Reader *getReaderByWriterId(const Guid_t &guid) const;
+  template <class Callback>
+  void forEachReader(Callback callback) const {
+    for (uint8_t index = 0; index < m_numReaders; ++index) {
+      if (m_readers[index] != nullptr) {
+        callback(*m_readers[index]);
+      }
+    }
+  }
+  template <class Callback>
+  void forEachWriter(Callback callback) const {
+    for (uint8_t index = 0; index < m_numWriters; ++index) {
+      if (m_writers[index] != nullptr) {
+        callback(*m_writers[index]);
+      }
+    }
+  }
+  uint32_t deliverChangeToReaders(const ReaderCacheChange &change);
+  uint32_t deliverHeartbeatToReaders(const SubmessageHeartbeat &heartbeat,
+                                     const GuidPrefix_t &sourcePrefix);
+  uint32_t deliverGapToReaders(const SubmessageGap &gap,
+                               const GuidPrefix_t &sourcePrefix);
   Reader *getMatchingReader(const TopicData &topicData) const;
   Reader *getMatchingReader(const TopicDataCompressed &topicData) const;
 
   bool addNewRemoteParticipant(const ParticipantProxyData &remotePart);
   bool removeRemoteParticipant(const GuidPrefix_t &prefix);
   void removeAllEntitiesOfParticipant(const GuidPrefix_t &prefix);
+  void tryMatchDiscoveredEndpoints();
   const ParticipantProxyData *findRemoteParticipant(const GuidPrefix_t &prefix);
   void refreshRemoteParticipantLiveliness(const GuidPrefix_t &prefix);
   uint32_t getRemoteParticipantCount();
@@ -100,6 +125,14 @@ public:
   void newMessage(const uint8_t *data, DataSize_t size);
 
   SPDPAgent &getSPDPAgent();
+
+  // Writer GUID → Reader lookup table for StatelessReader fallback.
+  // Populated when SEDP matches a remote writer to a local reader.
+  // Used when DATA submessage has readerId=ENTITYID_UNKNOWN and
+  // knowWriterId() fails (e.g. SEDP message lost).
+  void addWriterToReaderMapping(const Guid_t &writerGuid, Reader *reader);
+  void removeWriterToReaderMappings(const GuidPrefix_t &guidPrefix);
+  Reader *lookupReaderByWriterGuid(const Guid_t &writerGuid) const;
 
 private:
   friend class SizeInspector;
@@ -117,6 +150,17 @@ private:
 
   SPDPAgent m_spdpAgent;
   SEDPAgent m_sedpAgent;
+
+  // Writer GUID → Reader mapping table (for StatelessReader fallback)
+  static const uint8_t MAX_WRITER_READER_MAPPINGS =
+      Config::NUM_STATELESS_READERS;
+  struct WriterReaderMapping {
+    Guid_t writerGuid;
+    Reader *reader;
+  };
+  std::array<WriterReaderMapping, MAX_WRITER_READER_MAPPINGS>
+      m_writerReaderMappings{};
+  uint8_t m_numWriterReaderMappings = 0;
 };
 } // namespace rtps
 
