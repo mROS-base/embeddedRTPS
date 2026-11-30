@@ -26,6 +26,8 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #define RTPS_STATELESSREADER_H
 
 #include "rtps/entities/Reader.h"
+#include "rtps/entities/ReaderSequence.h"
+#include "rtps/utils/Lock.h"
 
 namespace rtps {
 class StatelessReader final : public Reader {
@@ -33,16 +35,47 @@ public:
   void init(const TopicData &attributes);
   void newChange(const ReaderCacheChange &cacheChange) override;
   void registerCallback(ddsReaderCallback_fp cb, void *callee) override;
+  void registerPayloadValidator(
+      ddsReaderPayloadValidator_fp validator, void *callee) override;
   bool onNewHeartbeat(const SubmessageHeartbeat &msg,
                       const GuidPrefix_t &remotePrefix) override;
   bool addNewMatchedWriter(const WriterProxy &newProxy) override;
+  bool knowWriterId(const Guid_t &guid) override;
+  uint32_t getNumMatchedWriters() override;
+  uint32_t getReceivedCount() const override {
+    Lock lock{m_mutex};
+    return m_receivedCount;
+  }
+  uint32_t getAcceptedBeforeMatchCount() const override {
+    Lock lock{m_mutex};
+    return m_acceptedBeforeMatchCount;
+  }
+  uint32_t getOutOfOrderDropCount() const override {
+    Lock lock{m_mutex};
+    return m_outOfOrderDropCount;
+  }
+  uint32_t getUnmatchedWriterDropCount() const override {
+    Lock lock{m_mutex};
+    return m_unmatchedWriterDropCount;
+  }
+  uint32_t getUnsupportedPayloadDropCount() const override {
+    Lock lock{m_mutex};
+    return m_unsupportedPayloadDropCount;
+  }
   void removeWriter(const Guid_t &guid) override;
   void removeWriterOfParticipant(const GuidPrefix_t &guidPrefix) override;
 
 private:
-  sys_mutex_t m_mutex;
+  mutable sys_mutex_t m_mutex;
   ddsReaderCallback_fp m_callback = nullptr;
   void *m_callee = nullptr;
+  ddsReaderPayloadValidator_fp m_payloadValidator = nullptr;
+  void *m_payloadValidatorCallee = nullptr;
+  uint32_t m_receivedCount = 0;
+  uint32_t m_acceptedBeforeMatchCount = 0;
+  uint32_t m_outOfOrderDropCount = 0;
+  uint32_t m_unmatchedWriterDropCount = 0;
+  uint32_t m_unsupportedPayloadDropCount = 0;
 };
 
 } // namespace rtps

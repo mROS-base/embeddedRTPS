@@ -28,7 +28,10 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/entities/Participant.h"
 #include "rtps/entities/Reader.h"
 #include "rtps/entities/Writer.h"
+#include "rtps/entities/StatelessWriter.h"
+#include "rtps/messages/MessageFactory.h"
 #include "rtps/messages/MessageTypes.h"
+#include "rtps/storages/PBufWrapper.h"
 #include "rtps/utils/Log.h"
 #include "rtps/utils/udpUtils.h"
 
@@ -55,6 +58,14 @@ void SPDPAgent::init(Participant &participant, BuiltInEndpoints &endpoints) {
                    m_outputBuffer.size());
   // addInlineQos();
   addParticipantParameters();
+
+  // WSL2 fix: Send SPDP announcement via unicast to ROS 2 and register SEDP
+  // builtin endpoints. WSL2 drops external UDP multicast, so ESP32's standard
+  // SPDP never reaches ROS 2. We bypass this by sending SPDP directly and
+  // manually registering SEDP proxies (bypassing isSameSubnet() restriction).
+  sendSpdpUnicast();
+  registerSedpBuiltinEndpoints();
+
   initialized = true;
 }
 
@@ -164,6 +175,8 @@ void SPDPAgent::processProxyData() {
 
   if (mp_participant->addNewRemoteParticipant(m_proxyDataBuffer)) {
     addProxiesForBuiltInEndpoints();
+    updateSedpEndpointProxies();
+    mp_participant->tryMatchDiscoveredEndpoints();
     m_buildInEndpoints.spdpWriter->setAllChangesToUnsent();
 #if SPDP_VERBOSE && RTPS_GLOBAL_VERBOSE
     SPDP_LOG("Added new participant with guid: ");
@@ -231,6 +244,150 @@ bool SPDPAgent::addProxiesForBuiltInEndpoints() {
   }
 
   return true;
+}
+
+void SPDPAgent::sendSpdpUnicast() {
+  if (!m_buildInEndpoints.spdpWriter) {
+    return;
+  }
+
+  // Build RTPS DATA submessage with the pre-serialized SPDP participant data.
+  // This sends the ESP32's SPDP announcement directly to ROS 2's unicast SPDP
+  // port, bypassing WSL2's broken multicast.
+  PacketInfo info;
+  info.srcPort = getBuiltInMulticastPort();
+
+  ip4_addr_t destIp = transformIP4ToU32(
+      Config::REMOTE_PARTICIPANT_IP[0], Config::REMOTE_PARTICIPANT_IP[1],
+      Config::REMOTE_PARTICIPANT_IP[2], Config::REMOTE_PARTICIPANT_IP[3]);
+  info.destAddr = destIp;
+  info.destPort = Config::REMOTE_SPDP_PORT;
+
+  MessageFactory::addHeader(info.buffer, mp_participant->m_guidPrefix);
+  MessageFactory::addSubMessageTimeStamp(info.buffer);
+
+  PBufWrapper payload;
+  payload.reserve(ucdr_buffer_length(&m_microbuffer));
+  payload.append(m_outputBuffer.data(), ucdr_buffer_length(&m_microbuffer));
+
+  MessageFactory::addSubMessageData(
+      info.buffer, payload, false, SequenceNumber_t{0, 1},
+      ENTITYID_SPDP_BUILTIN_PARTICIPANT_WRITER, ENTITYID_UNKNOWN);
+
+  m_buildInEndpoints.spdpWriter->sendRawPacket(info);
+  printf("[SPDP] Unicast SPDP announcement sent to %d.%d.%d.%d:%d (%u bytes payload)\n",
+         Config::REMOTE_PARTICIPANT_IP[0], Config::REMOTE_PARTICIPANT_IP[1],
+         Config::REMOTE_PARTICIPANT_IP[2], Config::REMOTE_PARTICIPANT_IP[3],
+         Config::REMOTE_SPDP_PORT,
+         (unsigned int)ucdr_buffer_length(&m_microbuffer));
+}
+
+void SPDPAgent::registerSedpBuiltinEndpoints() {
+  // Manually register SEDP builtin endpoint proxies for the pre-configured
+  // remote participant. This bypasses addProxiesForBuiltInEndpoints()'s
+  // isSameSubnet() check which fails when ESP32 and ROS 2 are on different
+  // subnets (e.g. a WSL2 host and the board on different /16 networks).
+
+  LocatorIPv4 remoteLocator;
+  remoteLocator.kind = LocatorKind_t::LOCATOR_KIND_UDPv4;
+  remoteLocator.address = {Config::REMOTE_PARTICIPANT_IP[0],
+                           Config::REMOTE_PARTICIPANT_IP[1],
+                           Config::REMOTE_PARTICIPANT_IP[2],
+                           Config::REMOTE_PARTICIPANT_IP[3]};
+
+  // We don't know the remote participant's GUID prefix yet (SPDP hasn't
+  // arrived). Use a zero prefix; ROS 2 routes SEDP by writer entity ID
+  // regardless of GUID prefix for initial matching.
+  GuidPrefix_t zeroPrefix{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+
+  // ESP32's SEDP pub writer → ROS 2's SEDP pub reader
+  remoteLocator.port = Config::REMOTE_SEDP_PORT;
+  {
+    ReaderProxy proxy;
+    proxy.remoteReaderGuid = {zeroPrefix,
+                              ENTITYID_SEDP_BUILTIN_PUBLICATIONS_READER};
+    proxy.remoteLocator = remoteLocator;
+    proxy.remoteMulticastLocator = LocatorIPv4{};
+    proxy.useMulticast = false;
+    proxy.suppressUnicast = false;
+    m_buildInEndpoints.sedpPubWriter->addNewMatchedReader(proxy);
+  }
+
+  // ESP32's SEDP sub writer → ROS 2's SEDP sub reader
+  {
+    ReaderProxy proxy;
+    proxy.remoteReaderGuid = {zeroPrefix,
+                              ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_READER};
+    proxy.remoteLocator = remoteLocator;
+    proxy.remoteMulticastLocator = LocatorIPv4{};
+    proxy.useMulticast = false;
+    proxy.suppressUnicast = false;
+    m_buildInEndpoints.sedpSubWriter->addNewMatchedReader(proxy);
+  }
+
+  printf("[SPDP] SEDP builtin endpoints registered for %d.%d.%d.%d:%d\n",
+         Config::REMOTE_PARTICIPANT_IP[0], Config::REMOTE_PARTICIPANT_IP[1],
+         Config::REMOTE_PARTICIPANT_IP[2], Config::REMOTE_PARTICIPANT_IP[3],
+         Config::REMOTE_SEDP_PORT);
+}
+
+void SPDPAgent::updateSedpEndpointProxies() {
+  // The zero-prefix bootstrap proxies only let our SEDP writers announce to a
+  // preconfigured host. Once SPDP reveals the host GUID, bind all four reliable
+  // SEDP directions so late-joining readers can ACKNACK and recover discovery
+  // DATA that the host published before this participant existed.
+  const GuidPrefix_t remotePrefix = m_proxyDataBuffer.m_guid.prefix;
+  const GuidPrefix_t bootstrapPrefix{
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  LocatorIPv4 remoteLocator;
+  remoteLocator.kind = LocatorKind_t::LOCATOR_KIND_UDPv4;
+  remoteLocator.address = {Config::REMOTE_PARTICIPANT_IP[0],
+                           Config::REMOTE_PARTICIPANT_IP[1],
+                           Config::REMOTE_PARTICIPANT_IP[2],
+                           Config::REMOTE_PARTICIPANT_IP[3]};
+  remoteLocator.port = Config::REMOTE_SEDP_PORT;
+
+  const Guid_t remotePubWriter = {
+      remotePrefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_WRITER};
+  if (m_buildInEndpoints.sedpPubReader != nullptr &&
+      !m_buildInEndpoints.sedpPubReader->knowWriterId(remotePubWriter)) {
+    m_buildInEndpoints.sedpPubReader->addNewMatchedWriter(
+        WriterProxy{remotePubWriter, remoteLocator});
+  }
+
+  const Guid_t remoteSubWriter = {
+      remotePrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_WRITER};
+  if (m_buildInEndpoints.sedpSubReader != nullptr &&
+      !m_buildInEndpoints.sedpSubReader->knowWriterId(remoteSubWriter)) {
+    m_buildInEndpoints.sedpSubReader->addNewMatchedWriter(
+        WriterProxy{remoteSubWriter, remoteLocator});
+  }
+
+  const Guid_t remotePubReader = {
+      remotePrefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_READER};
+  const Guid_t bootstrapPubReader = {
+      bootstrapPrefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_READER};
+  if (m_buildInEndpoints.sedpPubWriter != nullptr) {
+    m_buildInEndpoints.sedpPubWriter->removeReader(bootstrapPubReader);
+    if (!m_buildInEndpoints.sedpPubWriter->knowReaderId(remotePubReader)) {
+      m_buildInEndpoints.sedpPubWriter->addNewMatchedReader(
+          ReaderProxy{remotePubReader, remoteLocator});
+    }
+  }
+
+  const Guid_t remoteSubReader = {
+      remotePrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_READER};
+  const Guid_t bootstrapSubReader = {
+      bootstrapPrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_READER};
+  if (m_buildInEndpoints.sedpSubWriter != nullptr) {
+    m_buildInEndpoints.sedpSubWriter->removeReader(bootstrapSubReader);
+    if (!m_buildInEndpoints.sedpSubWriter->knowReaderId(remoteSubReader)) {
+      m_buildInEndpoints.sedpSubWriter->addNewMatchedReader(
+          ReaderProxy{remoteSubReader, remoteLocator});
+    }
+  }
+
+  printf("[SPDP] SEDP proxies updated with remote GUID prefix\n");
 }
 
 void SPDPAgent::addInlineQos() {

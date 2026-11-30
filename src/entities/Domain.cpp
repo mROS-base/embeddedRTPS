@@ -23,8 +23,13 @@ Author: i11 - Embedded Software, RWTH Aachen University
 */
 
 #include "rtps/entities/Domain.h"
+#include "rtps/entities/EndpointQosValidation.h"
+#include "rtps/entities/QosTime.h"
 #include "rtps/utils/Log.h"
 #include "rtps/utils/udpUtils.h"
+#ifdef ESP_PLATFORM
+#include "esp_random.h"
+#endif
 
 #if DOMAIN_VERBOSE && RTPS_GLOBAL_VERBOSE
 #define DOMAIN_LOG(...)                                                        \
@@ -59,14 +64,46 @@ bool Domain::completeInit() {
   for (auto i = 0; i < m_nextParticipantId; i++) {
     m_participants[i].getSPDPAgent().start();
   }
+  if (m_initComplete && !m_qosMonitorRunning.exchange(true)) {
+    m_qosMonitorThread = sys_thread_new(
+        "QoSMonitor", qosMonitorJumppad, this, Config::HEARTBEAT_STACKSIZE,
+        Config::THREAD_POOL_READER_PRIO);
+  }
   return m_initComplete;
 }
 
-void Domain::stop() { m_threadPool.stopThreads(); }
+void Domain::stop() {
+  if (m_qosMonitorRunning.exchange(false)) {
+    sys_msleep(20);
+  }
+  m_threadPool.stopThreads();
+}
 
 void Domain::receiveJumppad(void *callee, const PacketInfo &packet) {
   auto domain = static_cast<Domain *>(callee);
   domain->receiveCallback(packet);
+}
+
+void Domain::qosMonitorJumppad(void *callee) {
+  static_cast<Domain *>(callee)->qosMonitorLoop();
+}
+
+void Domain::qosMonitorLoop() {
+  while (m_qosMonitorRunning.load()) {
+    for (uint8_t i = 0; i < m_numStatefulWriters; ++i) {
+      m_statefulWriters[i].checkDeadlineMissed();
+    }
+    for (uint8_t i = 0; i < m_numStatefulReaders; ++i) {
+      m_statefulReaders[i].checkDeadlineMissed();
+      m_statefulReaders[i].checkReliabilityRepair();
+      m_statefulReaders[i].checkLiveliness();
+    }
+#ifdef ESP_PLATFORM
+    sys_msleep(Config::QOS_MONITOR_EFFECTIVE_PERIOD_MS);
+#else
+    sys_msleep(Config::QOS_MONITOR_PERIOD_MS);
+#endif
+  }
 }
 
 void Domain::receiveCallback(const PacketInfo &packet) {
@@ -311,7 +348,25 @@ rtps::Writer *Domain::writerExists(Participant &part, const char *topicName,
 
 rtps::Writer *Domain::createWriter(Participant &part, const char *topicName,
                                    const char *typeName, bool reliable,
-                                   bool enforceUnicast) {
+                                   ReliabilityKind_t reliabilityKind,
+                                   DurabilityKind_t durabilityKind,
+                                   bool enforceUnicast,
+                                   uint32_t deadlineMs, uint32_t lifespanMs,
+                                   uint32_t livelinessLeaseMs,
+                                   uint32_t historyKind, uint32_t historyDepth,
+                                   uint32_t maxSamples, uint32_t maxBytes) {
+  const uint32_t physicalCapacity =
+      reliable ? Config::HISTORY_SIZE_STATEFUL
+               : Config::HISTORY_SIZE_STATELESS;
+  const uint32_t effectiveHistoryDepth =
+      normalizedHistoryDepth(historyKind, historyDepth);
+  if (!embeddedWriterQosSupported(
+          reliable, reliabilityKind, durabilityKind, historyKind,
+          historyDepth, physicalCapacity, maxSamples, deadlineMs,
+          lifespanMs, livelinessLeaseMs)) {
+    DOMAIN_LOG("Invalid or unsupported Writer QoS.\n");
+    return nullptr;
+  }
 
   // Check if there is enough capacity for more writers
   if ((reliable && m_statefulWriters.size() <= m_numStatefulWriters) ||
@@ -326,45 +381,103 @@ rtps::Writer *Domain::createWriter(Participant &part, const char *topicName,
   // TODO Distinguish WithKey and NoKey (Also changes EntityKind)
   TopicData attributes;
 
-  if (strlen(topicName) > Config::MAX_TOPICNAME_LENGTH ||
-      strlen(typeName) > Config::MAX_TYPENAME_LENGTH) {
+  // Bounds check: >= because we need space for null terminator
+  if (strlen(topicName) >= Config::MAX_TOPICNAME_LENGTH ||
+      strlen(typeName) >= Config::MAX_TYPENAME_LENGTH) {
     return nullptr;
   }
-  strcpy(attributes.topicName, topicName);
-  strcpy(attributes.typeName, typeName);
+  // Use strncpy with explicit null termination for safety
+  strncpy(attributes.topicName, topicName, Config::MAX_TOPICNAME_LENGTH - 1);
+  attributes.topicName[Config::MAX_TOPICNAME_LENGTH - 1] = '\0';
+  strncpy(attributes.typeName, typeName, Config::MAX_TYPENAME_LENGTH - 1);
+  attributes.typeName[Config::MAX_TYPENAME_LENGTH - 1] = '\0';
   attributes.endpointGuid.prefix = part.m_guidPrefix;
   attributes.endpointGuid.entityId = {
       part.getNextUserEntityKey(),
       EntityKind_t::USER_DEFINED_WRITER_WITHOUT_KEY};
   attributes.unicastLocator = getUserUnicastLocator(part.m_participantId);
-  attributes.durabilityKind = DurabilityKind_t::TRANSIENT_LOCAL;
 
-  DOMAIN_LOG("Creating writer[%s, %s]\n", topicName, typeName);
+  attributes.reliabilityKind = reliabilityKind;
+  attributes.durabilityKind = durabilityKind;
+  attributes.historyKind = historyKind;
+  attributes.historyDepth = effectiveHistoryDepth;
+  if (deadlineMs > 0) {
+    attributes.deadlineSec = deadlineMs / 1000;
+    attributes.deadlineFraction = rtpsFractionFromMilliseconds(deadlineMs);
+  }
+  if (lifespanMs > 0) {
+    attributes.lifespanSec = lifespanMs / 1000;
+    attributes.lifespanFraction = rtpsFractionFromMilliseconds(lifespanMs);
+  }
+  if (livelinessLeaseMs > 0) {
+    attributes.livelinessSec = livelinessLeaseMs / 1000;
+    attributes.livelinessFraction =
+        rtpsFractionFromMilliseconds(livelinessLeaseMs);
+  }
+  attributes.maxSamples = maxSamples;
+  attributes.maxBytes = maxBytes;
+
+  DOMAIN_LOG("Creating writer[%s, %s] with Reliability=%d, Durability=%d\n",
+             topicName, typeName, (int)reliabilityKind, (int)durabilityKind);
 
   if (reliable) {
-    attributes.reliabilityKind = ReliabilityKind_t::RELIABLE;
-
-    StatefulWriter &writer = m_statefulWriters[m_numStatefulWriters++];
+    StatefulWriter &writer = m_statefulWriters[m_numStatefulWriters];
     writer.init(attributes, TopicKind_t::NO_KEY, &m_threadPool, m_transport,
                 enforceUnicast);
-
-    part.addWriter(&writer);
+    if (!writer.isInitialized()) {
+      return nullptr;
+    }
+    writer.setDeadlineMs(deadlineMs);
+    writer.setLifespanMs(lifespanMs);
+    writer.setLivelinessLeaseMs(livelinessLeaseMs);
+    writer.setResourceLimits(maxSamples, maxBytes);
+    writer.setKeepAll(historyKind == HISTORY_KIND_KEEP_ALL);
+    writer.setHistoryDepth(
+        historyKind == HISTORY_KIND_KEEP_LAST ? effectiveHistoryDepth : 0);
+    if (!part.addWriter(&writer)) {
+      return nullptr;
+    }
+    ++m_numStatefulWriters;
     return &writer;
   } else {
-    attributes.reliabilityKind = ReliabilityKind_t::BEST_EFFORT;
-
-    StatelessWriter &writer = m_statelessWriters[m_numStatelessWriters++];
+    StatelessWriter &writer = m_statelessWriters[m_numStatelessWriters];
     writer.init(attributes, TopicKind_t::NO_KEY, &m_threadPool, m_transport,
                 enforceUnicast);
-
-    part.addWriter(&writer);
+    if (!writer.isInitialized()) {
+      return nullptr;
+    }
+    writer.setResourceLimits(maxSamples, maxBytes);
+    writer.setKeepAll(historyKind == HISTORY_KIND_KEEP_ALL);
+    writer.setHistoryDepth(
+        historyKind == HISTORY_KIND_KEEP_LAST ? effectiveHistoryDepth : 0);
+    if (!part.addWriter(&writer)) {
+      return nullptr;
+    }
+    ++m_numStatelessWriters;
     return &writer;
   }
 }
 
 rtps::Reader *Domain::createReader(Participant &part, const char *topicName,
                                    const char *typeName, bool reliable,
-                                   ip4_addr_t mcastaddress) {
+                                   ReliabilityKind_t reliabilityKind,
+                                   DurabilityKind_t durabilityKind,
+                                   ip4_addr_t mcastaddress,
+                                   uint32_t deadlineMs, uint32_t lifespanMs,
+                                   uint32_t livelinessLeaseMs,
+                                   uint32_t historyKind, uint32_t historyDepth,
+                                   ddsReaderCallback_fp callback,
+                                   void *callbackCallee,
+                                   ddsReaderPayloadValidator_fp payloadValidator,
+                                   void *payloadValidatorCallee) {
+  const uint32_t effectiveHistoryDepth =
+      normalizedHistoryDepth(historyKind, historyDepth);
+  if (!embeddedReaderQosSupported(
+          reliable, reliabilityKind, durabilityKind, historyKind,
+          historyDepth, deadlineMs, lifespanMs, livelinessLeaseMs)) {
+    DOMAIN_LOG("Invalid or unsupported Reader QoS.\n");
+    return nullptr;
+  }
   if ((reliable && m_statefulReaders.size() <= m_numStatefulReaders) ||
       (!reliable && m_statelessReaders.size() <= m_numStatelessReaders) ||
       part.isReadersFull()) {
@@ -377,12 +490,16 @@ rtps::Reader *Domain::createReader(Participant &part, const char *topicName,
   // TODO Distinguish WithKey and NoKey (Also changes EntityKind)
   TopicData attributes;
 
-  if (strlen(topicName) > Config::MAX_TOPICNAME_LENGTH ||
-      strlen(typeName) > Config::MAX_TYPENAME_LENGTH) {
+  // Bounds check: >= because we need space for null terminator
+  if (strlen(topicName) >= Config::MAX_TOPICNAME_LENGTH ||
+      strlen(typeName) >= Config::MAX_TYPENAME_LENGTH) {
     return nullptr;
   }
-  strcpy(attributes.topicName, topicName);
-  strcpy(attributes.typeName, typeName);
+  // Use strncpy with explicit null termination for safety
+  strncpy(attributes.topicName, topicName, Config::MAX_TOPICNAME_LENGTH - 1);
+  attributes.topicName[Config::MAX_TOPICNAME_LENGTH - 1] = '\0';
+  strncpy(attributes.typeName, typeName, Config::MAX_TYPENAME_LENGTH - 1);
+  attributes.typeName[Config::MAX_TYPENAME_LENGTH - 1] = '\0';
   attributes.endpointGuid.prefix = part.m_guidPrefix;
   attributes.endpointGuid.entityId = {
       part.getNextUserEntityKey(),
@@ -405,52 +522,104 @@ rtps::Reader *Domain::createReader(Participant &part, const char *topicName,
       DOMAIN_LOG("This is not a Multicastaddress!\n");
     }
   }
-  attributes.durabilityKind = DurabilityKind_t::VOLATILE;
 
-  DOMAIN_LOG("Creating reader[%s, %s]\n", topicName, typeName);
+  // Use the provided QoS parameters instead of hard-coded defaults.
+  attributes.reliabilityKind = reliabilityKind;
+  attributes.durabilityKind = durabilityKind;
+  attributes.historyKind = historyKind;
+  attributes.historyDepth = effectiveHistoryDepth;
+  if (deadlineMs > 0) {
+    attributes.deadlineSec = deadlineMs / 1000;
+    attributes.deadlineFraction = rtpsFractionFromMilliseconds(deadlineMs);
+  }
+  if (lifespanMs > 0) {
+    attributes.lifespanSec = lifespanMs / 1000;
+    attributes.lifespanFraction = rtpsFractionFromMilliseconds(lifespanMs);
+  }
+  if (livelinessLeaseMs > 0) {
+    attributes.livelinessSec = livelinessLeaseMs / 1000;
+    attributes.livelinessFraction =
+        rtpsFractionFromMilliseconds(livelinessLeaseMs);
+  }
+
+  DOMAIN_LOG("Creating reader[%s, %s] with Reliability=%d, Durability=%d\n",
+             topicName, typeName, (int)reliabilityKind, (int)durabilityKind);
 
   if (reliable) {
     if (m_numStatefulReaders == m_statefulReaders.size()) {
       return nullptr;
     }
 
-    attributes.reliabilityKind = ReliabilityKind_t::RELIABLE;
-
-    StatefulReader &reader = m_statefulReaders[m_numStatefulReaders++];
+    StatefulReader &reader = m_statefulReaders[m_numStatefulReaders];
     reader.init(attributes, m_transport);
+    if (!reader.isInitialized()) {
+      return nullptr;
+    }
+    reader.setDeadlineMs(deadlineMs);
+    reader.setLivelinessLeaseMs(livelinessLeaseMs);
+    if (callback != nullptr) {
+      reader.registerCallback(callback, callbackCallee);
+    }
+    if (payloadValidator != nullptr) {
+      reader.registerPayloadValidator(
+          payloadValidator, payloadValidatorCallee);
+    }
 
     if (!part.addReader(&reader)) {
       return nullptr;
     }
+    ++m_numStatefulReaders;
     return &reader;
   } else {
     if (m_numStatelessReaders == m_statelessReaders.size()) {
       return nullptr;
     }
 
-    attributes.reliabilityKind = ReliabilityKind_t::BEST_EFFORT;
-
-    StatelessReader &reader = m_statelessReaders[m_numStatelessReaders++];
+    StatelessReader &reader = m_statelessReaders[m_numStatelessReaders];
     reader.init(attributes);
+    if (!reader.isInitialized()) {
+      return nullptr;
+    }
+    if (callback != nullptr) {
+      reader.registerCallback(callback, callbackCallee);
+    }
+    if (payloadValidator != nullptr) {
+      reader.registerPayloadValidator(
+          payloadValidator, payloadValidatorCallee);
+    }
 
     if (!part.addReader(&reader)) {
       return nullptr;
     }
+    ++m_numStatelessReaders;
     return &reader;
   }
 }
 
 rtps::GuidPrefix_t Domain::generateGuidPrefix(ParticipantId_t id) const {
   GuidPrefix_t prefix = Config::BASE_GUID_PREFIX;
+#if defined(ESP_PLATFORM)
+  // Hardware RNG. srand(xTaskGetTickCount()) is not sufficient here: the boot
+  // sequence is so deterministic that the tick seed repeats across boots, so a
+  // rebooted node can draw the identical "random" prefix. A remote participant
+  // that still holds reliable-stream state for that GUID (its SPDP lease has
+  // not expired) then treats the reborn node's ACKNACKs as stale duplicates and
+  // never re-serves SEDP data -> endpoint matching deadlocks until the lease
+  // expires. Observed on hardware; see results/wireshark/RTPS_PARAMETER_EXPERIMENT.md.
+  for (size_t i = 0; i < prefix.id.size(); i++) {
+    prefix.id[i] = static_cast<uint8_t>(esp_random());
+  }
+#else
 #if defined(unix) || defined(__unix__)
   srand(time(nullptr));
 #else
   unsigned int seed = (int)xTaskGetTickCount();
   srand(seed);
 #endif
-  for (auto i = 0; i < rtps::Config::BASE_GUID_PREFIX.id.size(); i++) {
+  for (size_t i = 0; i < prefix.id.size(); i++) {
     prefix.id[i] = (rand() % 256);
   }
+#endif
   prefix.id[prefix.id.size() - 1] = *reinterpret_cast<uint8_t *>(&id);
   return prefix;
 }

@@ -37,6 +37,10 @@ inline Time_t getCurrentTimeStamp() {
   now.fraction = ((nowMs % 1000) / 1000);
   return now;
 }
+
+inline uint32_t getCurrentTimeMs() {
+  return sys_now();
+}
 } // namespace rtps
 
 #endif // PROJECT_SYSFUNCTIONS_H

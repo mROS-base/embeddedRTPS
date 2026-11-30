@@ -79,6 +79,9 @@ private:
   void addInlineQos();
   void addParticipantParameters();
   void endCurrentList();
+  void sendSpdpUnicast();
+  void registerSedpBuiltinEndpoints();
+  void updateSedpEndpointProxies();
 
   static void runBroadcast(void *args);
 };

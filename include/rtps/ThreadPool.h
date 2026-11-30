@@ -39,8 +39,23 @@ namespace rtps {
 class Writer;
 
 class ThreadPool {
+  // MessageReceiver owns one bounded DATA_FRAG reassembler and exposes a
+  // completed slot only for the duration of synchronous Reader callbacks.
+  // Parallel receive workers would require an explicit receiver/reassembly
+  // lock or an owning completed-sample copy.
+  static_assert(Config::THREAD_POOL_NUM_READERS == 1,
+                "MessageReceiver requires exactly one receive worker");
+
 public:
   using receiveJumppad_fp = void (*)(void *callee, const PacketInfo &packet);
+
+  // Performance monitoring statistics
+  struct RxStats {
+    uint32_t packetsReceived = 0;
+    uint32_t packetsDropped = 0;
+    uint32_t queueDepthMax = 0;
+    uint32_t chainedPbufs = 0;
+  };
 
   ThreadPool(receiveJumppad_fp receiveCallback, void *callee);
 
@@ -51,10 +66,16 @@ public:
 
   void clearQueues();
   bool addWorkload(Writer *workload);
+  bool addRetryWorkload(Writer *workload);
   bool addNewPacket(PacketInfo &&packet);
 
   static void readCallback(void *arg, udp_pcb *pcb, pbuf *p,
                            const ip_addr_t *addr, Ip4Port_t port);
+
+  // Get performance statistics
+  const RxStats& getRxStats() const { return m_rxStats; }
+  void resetRxStats() { m_rxStats = {}; }
+  void printRxStats() const;
 
 private:
   receiveJumppad_fp m_receiveJumppad;
@@ -68,9 +89,13 @@ private:
 
   ThreadSafeCircularBuffer<Writer *, Config::THREAD_POOL_WORKLOAD_QUEUE_LENGTH>
       m_queueOutgoing;
+  ThreadSafeCircularBuffer<Writer *, Config::THREAD_POOL_RETRY_QUEUE_LENGTH>
+      m_queueRetry;
   ThreadSafeCircularBuffer<PacketInfo,
                            Config::THREAD_POOL_WORKLOAD_QUEUE_LENGTH>
       m_queueIncoming;
+
+  RxStats m_rxStats;  // Performance monitoring statistics
 
   static void writerThreadFunction(void *arg);
   static void readerThreadFunction(void *arg);

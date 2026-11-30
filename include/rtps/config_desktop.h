@@ -94,6 +94,12 @@ constexpr int OVERALL_HEAP_SIZE =
     THREAD_POOL_NUM_READERS * THREAD_POOL_READER_STACKSIZE +
     MAX_NUM_PARTICIPANTS * SPDP_WRITER_STACKSIZE +
     NUM_STATEFUL_WRITERS * HEARTBEAT_STACKSIZE;
+
+// QoS defaults (0 = disabled/infinite)
+const uint16_t DEADLINE_DEFAULT_MS = 0;
+const uint16_t LIFESPAN_DEFAULT_MS = 0;
+const uint32_t RESOURCE_LIMIT_MAX_SAMPLES = 0;
+const uint32_t RESOURCE_LIMIT_MAX_BYTES = 0;
 } // namespace Config
 } // namespace rtps
 

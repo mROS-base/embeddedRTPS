@@ -39,6 +39,11 @@ namespace rtps {
 typedef uint16_t Ip4Port_t;
 typedef uint16_t DataSize_t;
 typedef uint32_t FragDataSize_t;
+// Bounded mros2 serializedPayload contract for both outgoing DATA_FRAG and
+// incoming reassembly. This keeps per-sample fragment work and Reader storage
+// finite and symmetric.
+inline constexpr FragDataSize_t MAX_FRAGMENTED_SAMPLE_SIZE = 4096;
+inline constexpr uint32_t MAX_FRAGMENTS_PER_SAMPLE = 128;
 typedef int8_t ParticipantId_t; // With UDP only 120 possible
 
 enum class EntityKind_t : uint8_t {
@@ -164,8 +169,10 @@ struct SequenceNumber_t {
   }
 
   SequenceNumber_t &operator++() {
-    ++low;
-    if (low == 0) {
+    if (low != UINT32_MAX) {
+      ++low;
+    } else if (high < INT32_MAX) {
+      low = 0;
       ++high;
     }
     return *this;
@@ -179,6 +186,13 @@ struct SequenceNumber_t {
 };
 
 const uint32_t SNS_NUM_BITS = 32;
+
+inline constexpr uint32_t sequenceNumberSetBitmapWords(uint32_t numBits) {
+  return numBits == 0 || numBits > SNS_NUM_BITS
+             ? 0
+             : (numBits / 32U) + (numBits % 32U != 0U ? 1U : 0U);
+}
+
 struct SequenceNumberSet {
 
   SequenceNumberSet() = default;
@@ -193,11 +207,11 @@ struct SequenceNumberSet {
   // We only need 1 byte because atm we don't store packets.
   bool isSet(uint32_t bit) const {
     if (bit >= SNS_NUM_BITS) {
-      return true;
+      return false;
     }
     const auto bucket = static_cast<uint8_t>(bit / 32);
     const auto pos = static_cast<uint8_t>(bit % 32);
-    return (bitMap[bucket] & (1 << (31 - pos))) != 0;
+    return (bitMap[bucket] & (uint32_t{1} << (31 - pos))) != 0;
   }
 };
 
