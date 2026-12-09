@@ -28,6 +28,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "lwip/sys.h"
 #include "rtps/common/types.h"
 #include "rtps/config.h"
+#include "rtps/discovery/StaticPeerDiscovery.h"
 #include "rtps/discovery/BuiltInEndpoints.h"
 #include "rtps/discovery/ParticipantProxyData.h"
 #include "ucdr/microcdr.h"
@@ -79,9 +80,11 @@ private:
   void addInlineQos();
   void addParticipantParameters();
   void endCurrentList();
+#if RTPS_STATIC_PEER_DISCOVERY
   void sendSpdpUnicast();
   void registerSedpBuiltinEndpoints();
   void updateSedpEndpointProxies();
+#endif
 
   static void runBroadcast(void *args);
 };

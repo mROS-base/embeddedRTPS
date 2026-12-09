@@ -28,6 +28,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "lwip/sys.h"
 #include "rtps/common/types.h"
 #include "rtps/config.h"
+#include "rtps/discovery/StaticPeerDiscovery.h"
 #include "rtps/entities/DurabilityState.h"
 #include "rtps/entities/ReliabilityState.h"
 #include "rtps/entities/ResourceLimits.h"

@@ -39,11 +39,19 @@ namespace rtps {
 typedef uint16_t Ip4Port_t;
 typedef uint16_t DataSize_t;
 typedef uint32_t FragDataSize_t;
-// Bounded mros2 serializedPayload contract for both outgoing DATA_FRAG and
-// incoming reassembly. This keeps per-sample fragment work and Reader storage
-// finite and symmetric.
+// Receive side: bound for incoming DATA_FRAG reassembly. Every Reader keeps a
+// buffer of this size, so it stays small.
 inline constexpr FragDataSize_t MAX_FRAGMENTED_SAMPLE_SIZE = 4096;
 inline constexpr uint32_t MAX_FRAGMENTS_PER_SAMPLE = 128;
+// Send side: outgoing DATA_FRAG is streamed from the serializer callback and
+// needs no sample-sized buffer, so its bound is independent of the receive
+// bound. The default keeps the previous unbounded behaviour; a profile can
+// lower it by defining RTPS_MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE.
+#ifndef RTPS_MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE
+#define RTPS_MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE UINT32_MAX
+#endif
+inline constexpr FragDataSize_t MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE =
+    RTPS_MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE;
 typedef int8_t ParticipantId_t; // With UDP only 120 possible
 
 enum class EntityKind_t : uint8_t {

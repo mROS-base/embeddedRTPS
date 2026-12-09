@@ -25,6 +25,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #ifndef RTPS_STATEFULWRITER_H
 #define RTPS_STATEFULWRITER_H
 
+#include "rtps/discovery/StaticPeerDiscovery.h"
 #include "rtps/entities/ReaderProxy.h"
 #include "rtps/entities/DurabilityState.h"
 #include "rtps/entities/FragmentationCapability.h"

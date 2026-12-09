@@ -83,6 +83,25 @@ constexpr int OVERALL_HEAP_SIZE =
     THREAD_POOL_NUM_READERS * THREAD_POOL_READER_STACKSIZE +
     MAX_NUM_PARTICIPANTS * SPDP_WRITER_STACKSIZE +
     NUM_STATEFUL_WRITERS * HEARTBEAT_STACKSIZE;
+
+// Settings required by the QoS extension. The values keep the previous
+// behaviour of this profile: history capacity unchanged, no speculative
+// routing of unmatched DATA, one retry slot per local Writer.
+const uint8_t HISTORY_SIZE_STATEFUL = HISTORY_SIZE;
+const uint8_t HISTORY_SIZE_STATELESS = HISTORY_SIZE;
+const int THREAD_POOL_RETRY_QUEUE_LENGTH =
+    NUM_STATEFUL_WRITERS + NUM_STATELESS_WRITERS;
+const uint16_t QOS_MONITOR_PERIOD_MS = 10;
+const uint16_t QOS_MONITOR_EFFECTIVE_PERIOD_MS = QOS_MONITOR_PERIOD_MS;
+constexpr bool ALLOW_UNMATCHED_USER_READER_FALLBACK = false;
+const Duration_t SPDP_DEFAULT_REMOTE_LEASE_DURATION = {
+    100, 0}; // Default lease duration for remote participants, usually
+             // overwritten by remote info
+const Duration_t SPDP_MAX_REMOTE_LEASE_DURATION = {
+    180,
+    0}; // Absolute maximum lease duration, ignoring remote participant info
+const uint8_t MAX_NUM_UNMATCHED_REMOTE_WRITERS = 100;
+const uint8_t MAX_NUM_UNMATCHED_REMOTE_READERS = 10;
 } // namespace Config
 } // namespace rtps
 

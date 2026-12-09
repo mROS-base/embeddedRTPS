@@ -59,12 +59,13 @@ void SPDPAgent::init(Participant &participant, BuiltInEndpoints &endpoints) {
   // addInlineQos();
   addParticipantParameters();
 
-  // WSL2 fix: Send SPDP announcement via unicast to ROS 2 and register SEDP
-  // builtin endpoints. WSL2 drops external UDP multicast, so ESP32's standard
-  // SPDP never reaches ROS 2. We bypass this by sending SPDP directly and
-  // manually registering SEDP proxies (bypassing isSameSubnet() restriction).
+#if RTPS_STATIC_PEER_DISCOVERY
+  // Static-peer discovery (opt-in, see StaticPeerDiscovery.h): send the SPDP
+  // announcement by unicast to the configured peer and register SEDP proxies
+  // for it, for networks that drop UDP multicast.
   sendSpdpUnicast();
   registerSedpBuiltinEndpoints();
+#endif
 
   initialized = true;
 }
@@ -175,7 +176,9 @@ void SPDPAgent::processProxyData() {
 
   if (mp_participant->addNewRemoteParticipant(m_proxyDataBuffer)) {
     addProxiesForBuiltInEndpoints();
+#if RTPS_STATIC_PEER_DISCOVERY
     updateSedpEndpointProxies();
+#endif
     mp_participant->tryMatchDiscoveredEndpoints();
     m_buildInEndpoints.spdpWriter->setAllChangesToUnsent();
 #if SPDP_VERBOSE && RTPS_GLOBAL_VERBOSE
@@ -246,6 +249,7 @@ bool SPDPAgent::addProxiesForBuiltInEndpoints() {
   return true;
 }
 
+#if RTPS_STATIC_PEER_DISCOVERY
 void SPDPAgent::sendSpdpUnicast() {
   if (!m_buildInEndpoints.spdpWriter) {
     return;
@@ -389,6 +393,7 @@ void SPDPAgent::updateSedpEndpointProxies() {
 
   printf("[SPDP] SEDP proxies updated with remote GUID prefix\n");
 }
+#endif // RTPS_STATIC_PEER_DISCOVERY
 
 void SPDPAgent::addInlineQos() {
   ucdr_serialize_uint16_t(&m_microbuffer, ParameterId::PID_KEY_HASH);

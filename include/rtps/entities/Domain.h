@@ -27,6 +27,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 
 #include "rtps/ThreadPool.h"
 #include "rtps/config.h"
+#include "rtps/entities/EndpointQosValidation.h"
 #include "rtps/entities/Participant.h"
 #include "rtps/entities/StatefulReader.h"
 #include "rtps/entities/StatefulWriter.h"
@@ -75,10 +76,14 @@ public:
   Writer *createWriter(Participant &part, const char *topicName,
                        const char *typeName, bool reliable,
                        bool enforceUnicast = false) {
+    // Keep Last with the full physical history, as before the QoS API, so
+    // back-to-back publishes do not evict unsent or unacknowledged samples.
     return createWriter(part, topicName, typeName, reliable,
                        reliable ? ReliabilityKind_t::RELIABLE : ReliabilityKind_t::BEST_EFFORT,
                        DurabilityKind_t::TRANSIENT_LOCAL,
-                       enforceUnicast);
+                       enforceUnicast, 0, 0, 0, HISTORY_KIND_KEEP_LAST,
+                       reliable ? Config::HISTORY_SIZE_STATEFUL
+                                : Config::HISTORY_SIZE_STATELESS);
   }
 
   Reader *createReader(Participant &part, const char *topicName,

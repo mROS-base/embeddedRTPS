@@ -84,7 +84,8 @@ const Duration_t SPDP_MAX_REMOTE_LEASE_DURATION = {
 const int MAX_NUM_UDP_CONNECTIONS = 10;
 
 const int THREAD_POOL_NUM_WRITERS = 2;
-const int THREAD_POOL_NUM_READERS = 2;
+// ThreadPool requires exactly one receive worker (see ThreadPool.h).
+const int THREAD_POOL_NUM_READERS = 1;
 const int THREAD_POOL_WRITER_PRIO = 3;
 const int THREAD_POOL_READER_PRIO = 3;
 const int THREAD_POOL_WORKLOAD_QUEUE_LENGTH = 10;
@@ -100,6 +101,17 @@ const uint16_t DEADLINE_DEFAULT_MS = 0;
 const uint16_t LIFESPAN_DEFAULT_MS = 0;
 const uint32_t RESOURCE_LIMIT_MAX_SAMPLES = 0;
 const uint32_t RESOURCE_LIMIT_MAX_BYTES = 0;
+
+// Settings required by the QoS extension. The values keep the previous
+// behaviour of this profile: history capacity unchanged, no speculative
+// routing of unmatched DATA, one retry slot per local Writer.
+const uint8_t HISTORY_SIZE_STATEFUL = HISTORY_SIZE;
+const uint8_t HISTORY_SIZE_STATELESS = HISTORY_SIZE;
+const int THREAD_POOL_RETRY_QUEUE_LENGTH =
+    NUM_STATEFUL_WRITERS + NUM_STATELESS_WRITERS;
+const uint16_t QOS_MONITOR_PERIOD_MS = 10;
+const uint16_t QOS_MONITOR_EFFECTIVE_PERIOD_MS = QOS_MONITOR_PERIOD_MS;
+constexpr bool ALLOW_UNMATCHED_USER_READER_FALLBACK = false;
 } // namespace Config
 } // namespace rtps
 

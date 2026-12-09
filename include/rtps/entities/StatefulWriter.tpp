@@ -554,6 +554,7 @@ template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
       sent = true;
     }
   } else {
+#if RTPS_STATIC_PEER_DISCOVERY
     // The endpoint match flag can become visible before the SEDP reader proxy.
     // Retain one configured unicast route so the first queued sample is not
     // lost while discovery finishes.
@@ -569,6 +570,7 @@ template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
     tempProxy.useMulticast = false;
     tempProxy.suppressUnicast = false;
     sent = sendDataWRMulticast(tempProxy, sequenceToSend);
+#endif
   }
 
   const bool skippedByEveryReader =

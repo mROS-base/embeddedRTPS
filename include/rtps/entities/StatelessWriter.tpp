@@ -801,8 +801,12 @@ void StatelessWriterT<NetworkDriver>::progress() {
                                  sequenceToSend,
                                  fallbackProxy->firstRelevantSequence,
                                  fallbackProxy->noRelevantSequence);
+    // Without a matched proxy, only built-in writers may use the configured
+    // static peer, and only when static-peer discovery is enabled.
+    const bool staticPeerRoute =
+        RTPS_STATIC_PEER_DISCOVERY != 0 && !userWriter;
     if (next != nullptr && !next->serializerCallback && fallbackMayReceive &&
-        (fallbackProxy != nullptr || !userWriter)) {
+        (fallbackProxy != nullptr || staticPeerRoute)) {
       PacketInfo info;
       info.srcPort = m_packetInfo.srcPort;
       EntityId_t remoteReaderId = ENTITYID_UNKNOWN;
@@ -811,11 +815,13 @@ void StatelessWriterT<NetworkDriver>::progress() {
         info.destPort = fallbackProxy->remoteLocator.port;
         remoteReaderId = fallbackProxy->remoteReaderGuid.entityId;
       } else {
+#if RTPS_STATIC_PEER_DISCOVERY
         IP4_ADDR(&info.destAddr, Config::REMOTE_PARTICIPANT_IP[0],
                  Config::REMOTE_PARTICIPANT_IP[1],
                  Config::REMOTE_PARTICIPANT_IP[2],
                  Config::REMOTE_PARTICIPANT_IP[3]);
         info.destPort = Config::REMOTE_USER_DATA_PORT;
+#endif
       }
       if (!MessageFactory::addHeader(
               info.buffer, m_attributes.endpointGuid.prefix) ||

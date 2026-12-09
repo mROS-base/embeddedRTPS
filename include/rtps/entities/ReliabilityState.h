@@ -246,14 +246,16 @@ inline bool accountSerializedFragment(uint64_t sampleSize,
 inline bool fragmentedPublicationValid(bool hasSerializer,
                                        uint64_t sampleSize) {
   return hasSerializer && sampleSize != 0 &&
-         sampleSize <= MAX_FRAGMENTED_SAMPLE_SIZE;
+         sampleSize <= MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE;
 }
 
 inline bool serializedFragmentPositionValid(uint64_t nominalFragmentSize,
                                             uint32_t fragmentStartNumber,
                                             uint64_t serializedBytes) {
+  // Outgoing only: each fragment carries at least one byte, so the fragment
+  // count is bounded by the outgoing sample-size limit.
   return nominalFragmentSize != 0 && fragmentStartNumber != 0 &&
-         fragmentStartNumber <= MAX_FRAGMENTS_PER_SAMPLE &&
+         fragmentStartNumber <= MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE &&
          serializedBytes ==
              uint64_t{fragmentStartNumber - 1} * nominalFragmentSize;
 }
