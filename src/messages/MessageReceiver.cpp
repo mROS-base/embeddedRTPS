@@ -255,7 +255,8 @@ bool MessageReceiver::processDataFragSubmessage(
   Guid_t writerGuid{sourceGuidPrefix, dataFrag.writerId};
   ReassembledSample completed;
   const auto result = m_fragmentReassembler.addFragment(
-      writerGuid, dataFrag.writerSN, dataFrag.fragStartingNumber,
+      writerGuid, dataFrag.readerId, dataFrag.writerSN,
+      dataFrag.fragStartingNumber,
       dataFrag.fragmentsInSubmessage, dataFrag.fragmentSize,
       dataFrag.sampleSize, payload, payloadSize, completed);
   if (result == FragmentReassemblyResult::REJECTED) {

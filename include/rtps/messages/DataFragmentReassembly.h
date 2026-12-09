@@ -36,11 +36,27 @@ class DataFragmentReassembler {
   static_assert(MaxFragments > 0, "at least one fragment is required");
 
 public:
+  // Fragments addressed to no particular Reader (readerId ENTITYID_UNKNOWN).
   FragmentReassemblyResult addFragment(
       const Guid_t &writerGuid, const SequenceNumber_t &writerSN,
       uint32_t fragmentStartingNumber, uint16_t fragmentsInSubmessage,
       uint16_t fragmentSize, uint32_t sampleSize, const uint8_t *payload,
       DataSize_t payloadSize, ReassembledSample &completed) {
+    return addFragment(writerGuid, ENTITYID_UNKNOWN, writerSN,
+                       fragmentStartingNumber, fragmentsInSubmessage,
+                       fragmentSize, sampleSize, payload, payloadSize,
+                       completed);
+  }
+
+  // A Writer may send the same sample to several local Readers in separate
+  // directed DATA_FRAG streams whose fragments interleave. Each recipient is
+  // reassembled in its own slot so every Reader receives its sample.
+  FragmentReassemblyResult addFragment(
+      const Guid_t &writerGuid, const EntityId_t &readerId,
+      const SequenceNumber_t &writerSN, uint32_t fragmentStartingNumber,
+      uint16_t fragmentsInSubmessage, uint16_t fragmentSize,
+      uint32_t sampleSize, const uint8_t *payload, DataSize_t payloadSize,
+      ReassembledSample &completed) {
     completed = {};
     if (payload == nullptr || fragmentStartingNumber == 0 ||
         fragmentsInSubmessage == 0 || fragmentSize == 0 || sampleSize == 0 ||
@@ -73,11 +89,11 @@ public:
       return FragmentReassemblyResult::REJECTED;
     }
 
-    Slot *slot = findSlot(writerGuid, writerSN);
+    Slot *slot = findSlot(writerGuid, readerId, writerSN);
     if (slot == nullptr) {
       slot = allocateSlot();
-      initializeSlot(*slot, writerGuid, writerSN, fragmentSize, sampleSize,
-                     static_cast<uint16_t>(totalFragments));
+      initializeSlot(*slot, writerGuid, readerId, writerSN, fragmentSize,
+                     sampleSize, static_cast<uint16_t>(totalFragments));
     } else if (slot->fragmentSize != fragmentSize ||
                slot->sampleSize != sampleSize ||
                slot->totalFragments != totalFragments) {
@@ -134,6 +150,7 @@ private:
   struct Slot {
     bool active = false;
     Guid_t writerGuid{};
+    EntityId_t readerId = ENTITYID_UNKNOWN;
     SequenceNumber_t writerSN{};
     uint32_t sampleSize = 0;
     uint16_t fragmentSize = 0;
@@ -143,11 +160,11 @@ private:
     std::array<uint8_t, MaxSampleSize> data{};
   };
 
-  Slot *findSlot(const Guid_t &writerGuid,
+  Slot *findSlot(const Guid_t &writerGuid, const EntityId_t &readerId,
                  const SequenceNumber_t &writerSN) {
     for (auto &slot : m_slots) {
       if (slot.active && slot.writerGuid == writerGuid &&
-          slot.writerSN == writerSN) {
+          slot.readerId == readerId && slot.writerSN == writerSN) {
         return &slot;
       }
     }
@@ -168,11 +185,13 @@ private:
   }
 
   static void initializeSlot(Slot &slot, const Guid_t &writerGuid,
+                             const EntityId_t &readerId,
                              const SequenceNumber_t &writerSN,
                              uint16_t fragmentSize, uint32_t sampleSize,
                              uint16_t totalFragments) {
     slot.active = true;
     slot.writerGuid = writerGuid;
+    slot.readerId = readerId;
     slot.writerSN = writerSN;
     slot.sampleSize = sampleSize;
     slot.fragmentSize = fragmentSize;
