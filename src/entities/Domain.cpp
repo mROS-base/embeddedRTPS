@@ -65,6 +65,7 @@ bool Domain::completeInit() {
     m_participants[i].getSPDPAgent().start();
   }
   if (m_initComplete && !m_qosMonitorRunning.exchange(true)) {
+    m_qosMonitorActive.store(true, std::memory_order_release);
     m_qosMonitorThread = sys_thread_new(
         "QoSMonitor", qosMonitorJumppad, this, Config::HEARTBEAT_STACKSIZE,
         Config::THREAD_POOL_READER_PRIO);
@@ -74,9 +75,21 @@ bool Domain::completeInit() {
 
 void Domain::stop() {
   if (m_qosMonitorRunning.exchange(false)) {
-    sys_msleep(20);
+    // The monitor may be sleeping, waiting for an endpoint mutex or running an
+    // application callback. Wait until it has left the loop before the caller
+    // (for example ~Domain) destroys the endpoints it visits.
+    while (m_qosMonitorActive.load(std::memory_order_acquire)) {
+      sys_msleep(1);
+    }
   }
   m_threadPool.stopThreads();
+}
+
+void Domain::publishMonitoredEndpoints() {
+  m_monitoredStatefulWriters.store(m_numStatefulWriters,
+                                   std::memory_order_release);
+  m_monitoredStatefulReaders.store(m_numStatefulReaders,
+                                   std::memory_order_release);
 }
 
 void Domain::receiveJumppad(void *callee, const PacketInfo &packet) {
@@ -90,10 +103,14 @@ void Domain::qosMonitorJumppad(void *callee) {
 
 void Domain::qosMonitorLoop() {
   while (m_qosMonitorRunning.load()) {
-    for (uint8_t i = 0; i < m_numStatefulWriters; ++i) {
+    const uint8_t numWriters =
+        m_monitoredStatefulWriters.load(std::memory_order_acquire);
+    const uint8_t numReaders =
+        m_monitoredStatefulReaders.load(std::memory_order_acquire);
+    for (uint8_t i = 0; i < numWriters; ++i) {
       m_statefulWriters[i].checkDeadlineMissed();
     }
-    for (uint8_t i = 0; i < m_numStatefulReaders; ++i) {
+    for (uint8_t i = 0; i < numReaders; ++i) {
       m_statefulReaders[i].checkDeadlineMissed();
       m_statefulReaders[i].checkReliabilityRepair();
       m_statefulReaders[i].checkLiveliness();
@@ -104,6 +121,7 @@ void Domain::qosMonitorLoop() {
     sys_msleep(Config::QOS_MONITOR_PERIOD_MS);
 #endif
   }
+  m_qosMonitorActive.store(false, std::memory_order_release);
 }
 
 void Domain::receiveCallback(const PacketInfo &packet) {
@@ -246,6 +264,7 @@ void Domain::createBuiltinWritersAndReaders(Participant &part) {
   endpoints.sedpSubWriter = &sedpSubWriter;
 
   part.addBuiltInEndpoints(endpoints);
+  publishMonitoredEndpoints();
 }
 
 void Domain::registerPort(const Participant &part) {
@@ -438,6 +457,7 @@ rtps::Writer *Domain::createWriter(Participant &part, const char *topicName,
       return nullptr;
     }
     ++m_numStatefulWriters;
+    publishMonitoredEndpoints();
     return &writer;
   } else {
     StatelessWriter &writer = m_statelessWriters[m_numStatelessWriters];
@@ -569,6 +589,7 @@ rtps::Reader *Domain::createReader(Participant &part, const char *topicName,
       return nullptr;
     }
     ++m_numStatefulReaders;
+    publishMonitoredEndpoints();
     return &reader;
   } else {
     if (m_numStatelessReaders == m_statelessReaders.size()) {

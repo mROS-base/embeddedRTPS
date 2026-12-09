@@ -204,7 +204,7 @@ void ThreadPool::readCallback(void *args, udp_pcb *target, pbuf *pbuf,
   // not a general fix
   if (pbuf->next != nullptr) {
     THREAD_POOL_LOG("Handling chained pbuf, tot_len=%d", pbuf->tot_len);
-    pool.m_rxStats.chainedPbufs++;  // Track chained pbuf occurrences
+    pool.m_rxStats.chainedPbufs.fetch_add(1, std::memory_order_relaxed);  // Track chained pbuf occurrences
     struct pbuf *linear = pbuf_alloc(PBUF_RAW, pbuf->tot_len, PBUF_RAM);
     if (linear == nullptr || linear->next != nullptr ||
         pbuf_copy(linear, pbuf) != ERR_OK) {
@@ -212,7 +212,7 @@ void ThreadPool::readCallback(void *args, udp_pcb *target, pbuf *pbuf,
         pbuf_free(linear);
       }
       pbuf_free(pbuf);
-      pool.m_rxStats.packetsDropped++;
+      pool.m_rxStats.packetsDropped.fetch_add(1, std::memory_order_relaxed);
       THREAD_POOL_LOG("ThreadPool: failed to linearize chained pbuf");
       return;
     }
@@ -229,10 +229,10 @@ void ThreadPool::readCallback(void *args, udp_pcb *target, pbuf *pbuf,
 
   if (!pool.addNewPacket(std::move(packet))) {
     THREAD_POOL_LOG("ThreadPool: dropped packet (queue full)");
-    pool.m_rxStats.packetsDropped++;
+    pool.m_rxStats.packetsDropped.fetch_add(1, std::memory_order_relaxed);
   } else {
     THREAD_POOL_LOG("Packet added to queue successfully");
-    pool.m_rxStats.packetsReceived++;
+    pool.m_rxStats.packetsReceived.fetch_add(1, std::memory_order_relaxed);
   }
 }
 
@@ -268,15 +268,35 @@ void ThreadPool::doReaderWork() {
   THREAD_POOL_LOG("ReaderThread exiting");
 }
 
+ThreadPool::RxStats ThreadPool::getRxStats() const {
+  RxStats snapshot;
+  snapshot.packetsReceived =
+      m_rxStats.packetsReceived.load(std::memory_order_relaxed);
+  snapshot.packetsDropped =
+      m_rxStats.packetsDropped.load(std::memory_order_relaxed);
+  snapshot.queueDepthMax =
+      m_rxStats.queueDepthMax.load(std::memory_order_relaxed);
+  snapshot.chainedPbufs = m_rxStats.chainedPbufs.load(std::memory_order_relaxed);
+  return snapshot;
+}
+
+void ThreadPool::resetRxStats() {
+  m_rxStats.packetsReceived.store(0, std::memory_order_relaxed);
+  m_rxStats.packetsDropped.store(0, std::memory_order_relaxed);
+  m_rxStats.queueDepthMax.store(0, std::memory_order_relaxed);
+  m_rxStats.chainedPbufs.store(0, std::memory_order_relaxed);
+}
+
 void ThreadPool::printRxStats() const {
-  uint32_t total = m_rxStats.packetsReceived + m_rxStats.packetsDropped;
-  float dropRate = total > 0 ? (100.0f * m_rxStats.packetsDropped / total) : 0.0f;
+  const RxStats stats = getRxStats();
+  uint32_t total = stats.packetsReceived + stats.packetsDropped;
+  float dropRate = total > 0 ? (100.0f * stats.packetsDropped / total) : 0.0f;
 
   printf("\n[ThreadPool RxStats]\n");
-  printf("  Packets Received: %u\n", m_rxStats.packetsReceived);
-  printf("  Packets Dropped:  %u (%.2f%%)\n", m_rxStats.packetsDropped, dropRate);
-  printf("  Chained pbufs:    %u\n", m_rxStats.chainedPbufs);
-  printf("  Queue Depth Max:  %u\n", m_rxStats.queueDepthMax);
+  printf("  Packets Received: %u\n", stats.packetsReceived);
+  printf("  Packets Dropped:  %u (%.2f%%)\n", stats.packetsDropped, dropRate);
+  printf("  Chained pbufs:    %u\n", stats.chainedPbufs);
+  printf("  Queue Depth Max:  %u\n", stats.queueDepthMax);
   printf("\n");
 }
 

@@ -144,6 +144,8 @@ private:
   std::array<Reader *, Config::NUM_READERS_PER_PARTICIPANT> m_readers{};
   uint8_t m_numReaders = 0;
 
+  // Lock order: SPDPAgent -> SEDPAgent -> Participant::m_mutex ->
+  // m_mappingMutex. Never take the SEDP lock while holding m_mutex.
   sys_mutex_t m_mutex;
   MemoryPool<ParticipantProxyData, Config::SPDP_MAX_NUMBER_FOUND_PARTICIPANTS>
       m_remoteParticipants;
@@ -161,6 +163,9 @@ private:
   std::array<WriterReaderMapping, MAX_WRITER_READER_MAPPINGS>
       m_writerReaderMappings{};
   uint8_t m_numWriterReaderMappings = 0;
+  // Innermost lock: guards only the mapping table and is never held while
+  // taking another lock.
+  mutable sys_mutex_t m_mappingMutex;
 };
 } // namespace rtps
 

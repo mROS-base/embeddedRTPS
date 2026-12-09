@@ -119,6 +119,16 @@ private:
 
   bool m_initComplete = false;
   std::atomic<bool> m_qosMonitorRunning{false};
+  // Set before the monitor thread is created and cleared by the thread as its
+  // last access to this Domain; stop() waits for it (lwIP has no join).
+  std::atomic<bool> m_qosMonitorActive{false};
+  // Stateful endpoint counts visible to the QoS monitor. They are stored with
+  // release order only after the endpoints are fully initialized and loaded
+  // with acquire order by the monitor, so it never visits a slot that
+  // createWriter()/createReader() is still setting up.
+  std::atomic<uint8_t> m_monitoredStatefulWriters{0};
+  std::atomic<uint8_t> m_monitoredStatefulReaders{0};
+  void publishMonitoredEndpoints();
   sys_thread_t m_qosMonitorThread{};
 
   void receiveCallback(const PacketInfo &packet);
@@ -132,7 +142,7 @@ private:
 
 public:
   // Performance monitoring
-  const ThreadPool::RxStats& getRxStats() const { return m_threadPool.getRxStats(); }
+  ThreadPool::RxStats getRxStats() const { return m_threadPool.getRxStats(); }
   void resetRxStats() { m_threadPool.resetRxStats(); }
   void printRxStats() const { m_threadPool.printRxStats(); }
 };

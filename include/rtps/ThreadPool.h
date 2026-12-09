@@ -33,6 +33,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/storages/ThreadSafeCircularBuffer.h"
 
 #include <array>
+#include <atomic>
 
 namespace rtps {
 
@@ -72,9 +73,10 @@ public:
   static void readCallback(void *arg, udp_pcb *pcb, pbuf *p,
                            const ip_addr_t *addr, Ip4Port_t port);
 
-  // Get performance statistics
-  const RxStats& getRxStats() const { return m_rxStats; }
-  void resetRxStats() { m_rxStats = {}; }
+  // Get performance statistics. The lwIP receive callback updates the
+  // counters concurrently, so readers get a snapshot by value.
+  RxStats getRxStats() const;
+  void resetRxStats();
   void printRxStats() const;
 
 private:
@@ -95,7 +97,16 @@ private:
                            Config::THREAD_POOL_WORKLOAD_QUEUE_LENGTH>
       m_queueIncoming;
 
-  RxStats m_rxStats;  // Performance monitoring statistics
+  // Performance monitoring counters, written by the lwIP receive callback and
+  // read or reset by application threads. Each counter is independent, so
+  // relaxed atomics are enough.
+  struct RxCounters {
+    std::atomic<uint32_t> packetsReceived{0};
+    std::atomic<uint32_t> packetsDropped{0};
+    std::atomic<uint32_t> queueDepthMax{0};
+    std::atomic<uint32_t> chainedPbufs{0};
+  };
+  RxCounters m_rxStats;
 
   static void writerThreadFunction(void *arg);
   static void readerThreadFunction(void *arg);

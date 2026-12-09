@@ -151,6 +151,7 @@ void SEDPAgent::removeUnmatchedEntitiesOfParticipant(
     return (*static_cast<decltype(isElementToRemove) *>(arg))(value);
   };
 
+  Lock lock{m_mutex};
   m_unmatchedRemoteReaders.remove(thunk, &isElementToRemove);
   m_unmatchedRemoteWriters.remove(thunk, &isElementToRemove);
 }
@@ -258,6 +259,11 @@ void SEDPAgent::onNewSubscriber(const TopicData &readerData) {
 }
 
 void SEDPAgent::tryMatchUnmatchedEndpoints() {
+  Lock lock{m_mutex};
+  tryMatchUnmatchedEndpointsLocked();
+}
+
+void SEDPAgent::tryMatchUnmatchedEndpointsLocked() {
   // Try to match remote readers with local writers
   for (auto &proxy : m_unmatchedRemoteReaders) {
     m_part->forEachWriter([&](Writer &writer) {
@@ -318,7 +324,7 @@ void SEDPAgent::addWriter(Writer &writer) {
   Lock lock{m_mutex};
 
   // Check unmatched writers for this new reader
-  tryMatchUnmatchedEndpoints();
+  tryMatchUnmatchedEndpointsLocked();
 
   ucdrBuffer microbuffer;
   ucdr_init_buffer(&microbuffer, m_buffer,
@@ -364,7 +370,7 @@ void SEDPAgent::addReader(Reader &reader) {
   Lock lock{m_mutex};
 
   // Check unmatched writers for this new reader
-  tryMatchUnmatchedEndpoints();
+  tryMatchUnmatchedEndpointsLocked();
 
   ucdrBuffer microbuffer;
   ucdr_init_buffer(&microbuffer, m_buffer,

@@ -46,7 +46,8 @@ using rtps::Participant;
 Participant::Participant()
     : m_guidPrefix(GUIDPREFIX_UNKNOWN), m_participantId(PARTICIPANT_ID_INVALID),
       m_receiver(this) {
-  if (sys_mutex_new(&m_mutex) != ERR_OK) {
+  if (sys_mutex_new(&m_mutex) != ERR_OK ||
+      sys_mutex_new(&m_mappingMutex) != ERR_OK) {
     while (1)
       ;
   }
@@ -55,7 +56,8 @@ Participant::Participant(const GuidPrefix_t &guidPrefix,
                          ParticipantId_t participantId)
     : m_guidPrefix(guidPrefix), m_participantId(participantId),
       m_receiver(this) {
-  if (sys_mutex_new(&m_mutex) != ERR_OK) {
+  if (sys_mutex_new(&m_mutex) != ERR_OK ||
+      sys_mutex_new(&m_mappingMutex) != ERR_OK) {
     while (1)
       ;
   }
@@ -244,6 +246,7 @@ void Participant::addWriterToReaderMapping(const Guid_t &writerGuid,
   if (reader == nullptr) {
     return;
   }
+  Lock lock{m_mappingMutex};
   // Check if mapping already exists
   for (uint8_t i = 0; i < m_numWriterReaderMappings; ++i) {
     if (m_writerReaderMappings[i].writerGuid == writerGuid) {
@@ -268,6 +271,7 @@ void Participant::addWriterToReaderMapping(const Guid_t &writerGuid,
 }
 
 void Participant::removeWriterToReaderMappings(const GuidPrefix_t &guidPrefix) {
+  Lock lock{m_mappingMutex};
   uint8_t writeIdx = 0;
   for (uint8_t readIdx = 0; readIdx < m_numWriterReaderMappings; ++readIdx) {
     if (m_writerReaderMappings[readIdx].writerGuid.prefix != guidPrefix) {
@@ -282,6 +286,7 @@ void Participant::removeWriterToReaderMappings(const GuidPrefix_t &guidPrefix) {
 
 rtps::Reader *
 Participant::lookupReaderByWriterGuid(const Guid_t &writerGuid) const {
+  Lock lock{m_mappingMutex};
   for (uint8_t i = 0; i < m_numWriterReaderMappings; ++i) {
     if (m_writerReaderMappings[i].writerGuid == writerGuid) {
       return m_writerReaderMappings[i].reader;
@@ -355,8 +360,10 @@ bool Participant::removeRemoteParticipant(const GuidPrefix_t &prefix) {
   auto thunk = [](void *arg, const ParticipantProxyData &value) {
     return (*static_cast<decltype(isElementToRemove) *>(arg))(value);
   };
-  removeAllEntitiesOfParticipant(prefix);
+  // Called without m_mutex held: the SEDP lock must be taken first.
   m_sedpAgent.removeUnmatchedEntitiesOfParticipant(prefix);
+  removeAllEntitiesOfParticipant(prefix);
+  Lock lock{m_mutex};
   return m_remoteParticipants.remove(thunk, &isElementToRemove);
 }
 
@@ -428,23 +435,30 @@ void Participant::addHeartbeat(GuidPrefix_t sourceGuidPrefix) {
 }
 
 bool Participant::checkAndResetHeartbeats() {
-  Lock lock{m_mutex};
-  PARTICIPANT_LOG("Have %u remote participants\n",
-                  (unsigned int)m_remoteParticipants.getNumElements());
-  PARTICIPANT_LOG(
-      "Bounded discovered remote writers/readers, %u / %u\n",
-      static_cast<unsigned int>(m_sedpAgent.getNumRemoteUnmatchedWriters()),
-      static_cast<unsigned int>(m_sedpAgent.getNumRemoteUnmatchedReaders()));
-  for (auto &remote : m_remoteParticipants) {
-    PARTICIPANT_LOG("remote participant age = %u\n",
-                    (unsigned int)remote.getAliveSignalAgeInMilliseconds());
-    if (remote.isAlive()) {
-      PARTICIPANT_LOG("remote participant is alive\n");
-      continue;
+  // Collect expired participants under m_mutex, then remove them without it:
+  // removal takes the SEDP lock, which must come before m_mutex. This also
+  // avoids removing elements from the pool while iterating over it.
+  std::array<GuidPrefix_t, Config::SPDP_MAX_NUMBER_FOUND_PARTICIPANTS>
+      expired{};
+  uint32_t numExpired = 0;
+  {
+    Lock lock{m_mutex};
+    PARTICIPANT_LOG("Have %u remote participants\n",
+                    (unsigned int)m_remoteParticipants.getNumElements());
+    for (auto &remote : m_remoteParticipants) {
+      PARTICIPANT_LOG("remote participant age = %u\n",
+                      (unsigned int)remote.getAliveSignalAgeInMilliseconds());
+      if (remote.isAlive()) {
+        continue;
+      }
+      if (numExpired < expired.size()) {
+        expired[numExpired++] = remote.m_guid.prefix;
+      }
     }
+  }
+  for (uint32_t i = 0; i < numExpired; ++i) {
     PARTICIPANT_LOG("removing remote participant\n");
-    bool success = removeRemoteParticipant(remote.m_guid.prefix);
-    if (!success) {
+    if (!removeRemoteParticipant(expired[i])) {
       return false;
     }
   }

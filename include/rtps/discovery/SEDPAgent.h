@@ -56,6 +56,7 @@ protected: // For testing purposes
   void onNewSubscriber(const TopicData &writerData);
 
 private:
+  void tryMatchUnmatchedEndpointsLocked();
   Participant *m_part;
   sys_mutex_t m_mutex;
   uint8_t m_buffer[600]; // TODO check size, currently changed from 300 to 600
