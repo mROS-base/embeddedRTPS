@@ -83,7 +83,7 @@ private:
 #if RTPS_STATIC_PEER_DISCOVERY
   void sendSpdpUnicast();
   void registerSedpBuiltinEndpoints();
-  void updateSedpEndpointProxies();
+  void updateSedpEndpointProxies(bool reachableByAdvertisedLocator);
 #endif
 
   static void runBroadcast(void *args);

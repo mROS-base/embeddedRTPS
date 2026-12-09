@@ -64,6 +64,11 @@ void SPDPAgent::init(Participant &participant, BuiltInEndpoints &endpoints) {
   // announcement by unicast to the configured peer and register SEDP proxies
   // for it, for networks that drop UDP multicast.
   sendSpdpUnicast();
+  printf("[SPDP] Unicast SPDP announcement sent to %d.%d.%d.%d:%d (%u bytes payload)\n",
+         Config::REMOTE_PARTICIPANT_IP[0], Config::REMOTE_PARTICIPANT_IP[1],
+         Config::REMOTE_PARTICIPANT_IP[2], Config::REMOTE_PARTICIPANT_IP[3],
+         Config::REMOTE_SPDP_PORT,
+         (unsigned int)ucdr_buffer_length(&m_microbuffer));
   registerSedpBuiltinEndpoints();
 #endif
 
@@ -93,6 +98,12 @@ void SPDPAgent::runBroadcast(void *args) {
     sys_msleep(Config::SPDP_RESEND_PERIOD_MS);
 #endif
     agent.m_buildInEndpoints.spdpWriter->setAllChangesToUnsent();
+#if RTPS_STATIC_PEER_DISCOVERY
+    // Repeat the unicast announcement: if the first one was lost or the peer
+    // started later, multicast cannot recover discovery on networks that
+    // drop it.
+    agent.sendSpdpUnicast();
+#endif
     if (agent.m_cycleHB == Config::SPDP_CYCLECOUNT_HEARTBEAT) {
       agent.m_cycleHB = 0;
       agent.mp_participant->checkAndResetHeartbeats();
@@ -175,9 +186,11 @@ void SPDPAgent::processProxyData() {
   }
 
   if (mp_participant->addNewRemoteParticipant(m_proxyDataBuffer)) {
-    addProxiesForBuiltInEndpoints();
+    const bool reachable = addProxiesForBuiltInEndpoints();
 #if RTPS_STATIC_PEER_DISCOVERY
-    updateSedpEndpointProxies();
+    updateSedpEndpointProxies(reachable);
+#else
+    (void)reachable;
 #endif
     mp_participant->tryMatchDiscoveredEndpoints();
     m_buildInEndpoints.spdpWriter->setAllChangesToUnsent();
@@ -279,11 +292,6 @@ void SPDPAgent::sendSpdpUnicast() {
       ENTITYID_SPDP_BUILTIN_PARTICIPANT_WRITER, ENTITYID_UNKNOWN);
 
   m_buildInEndpoints.spdpWriter->sendRawPacket(info);
-  printf("[SPDP] Unicast SPDP announcement sent to %d.%d.%d.%d:%d (%u bytes payload)\n",
-         Config::REMOTE_PARTICIPANT_IP[0], Config::REMOTE_PARTICIPANT_IP[1],
-         Config::REMOTE_PARTICIPANT_IP[2], Config::REMOTE_PARTICIPANT_IP[3],
-         Config::REMOTE_SPDP_PORT,
-         (unsigned int)ucdr_buffer_length(&m_microbuffer));
 }
 
 void SPDPAgent::registerSedpBuiltinEndpoints() {
@@ -335,63 +343,92 @@ void SPDPAgent::registerSedpBuiltinEndpoints() {
          Config::REMOTE_SEDP_PORT);
 }
 
-void SPDPAgent::updateSedpEndpointProxies() {
-  // The zero-prefix bootstrap proxies only let our SEDP writers announce to a
-  // preconfigured host. Once SPDP reveals the host GUID, bind all four reliable
-  // SEDP directions so late-joining readers can ACKNACK and recover discovery
-  // DATA that the host published before this participant existed.
-  const GuidPrefix_t remotePrefix = m_proxyDataBuffer.m_guid.prefix;
-  const GuidPrefix_t bootstrapPrefix{
-      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
-  LocatorIPv4 remoteLocator;
-  remoteLocator.kind = LocatorKind_t::LOCATOR_KIND_UDPv4;
-  remoteLocator.address = {Config::REMOTE_PARTICIPANT_IP[0],
-                           Config::REMOTE_PARTICIPANT_IP[1],
-                           Config::REMOTE_PARTICIPANT_IP[2],
-                           Config::REMOTE_PARTICIPANT_IP[3]};
-  remoteLocator.port = Config::REMOTE_SEDP_PORT;
-
-  const Guid_t remotePubWriter = {
-      remotePrefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_WRITER};
-  if (m_buildInEndpoints.sedpPubReader != nullptr &&
-      !m_buildInEndpoints.sedpPubReader->knowWriterId(remotePubWriter)) {
-    m_buildInEndpoints.sedpPubReader->addNewMatchedWriter(
-        WriterProxy{remotePubWriter, remoteLocator});
+void SPDPAgent::updateSedpEndpointProxies(bool reachableByAdvertisedLocator) {
+  // The zero-prefix bootstrap proxies only let our SEDP writers announce to
+  // the configured peer before its GUID is known. Decide whether the
+  // participant that SPDP just revealed is that peer:
+  //  - it advertises the configured address: addProxiesForBuiltInEndpoints()
+  //    already bound its SEDP endpoints to the advertised locators;
+  //  - none of its advertised locators is reachable (for example a ROS 2
+  //    host behind WSL2 NAT): reach it through the configured address.
+  // Any other participant is unrelated and must not touch the bootstrap
+  // routes, which still serve the configured peer.
+  const LocatorIPv4 *advertised = nullptr;
+  bool advertisesConfiguredAddress = false;
+  for (const auto &locator : m_proxyDataBuffer.m_metatrafficUnicastLocatorList) {
+    if (!locator.isValid()) {
+      continue;
+    }
+    if (advertised == nullptr) {
+      advertised = &locator;
+    }
+    if (locator.address == Config::REMOTE_PARTICIPANT_IP) {
+      advertised = &locator;
+      advertisesConfiguredAddress = true;
+      break;
+    }
+  }
+  if (reachableByAdvertisedLocator && !advertisesConfiguredAddress) {
+    return;
   }
 
-  const Guid_t remoteSubWriter = {
-      remotePrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_WRITER};
-  if (m_buildInEndpoints.sedpSubReader != nullptr &&
-      !m_buildInEndpoints.sedpSubReader->knowWriterId(remoteSubWriter)) {
-    m_buildInEndpoints.sedpSubReader->addNewMatchedWriter(
-        WriterProxy{remoteSubWriter, remoteLocator});
-  }
+  if (!reachableByAdvertisedLocator) {
+    // Reach the peer at the configured address, on the metatraffic port it
+    // advertises (the configured SEDP port if it advertises none), and only
+    // for the built-in endpoints it announces.
+    LocatorIPv4 remoteLocator;
+    remoteLocator.kind = LocatorKind_t::LOCATOR_KIND_UDPv4;
+    remoteLocator.address = Config::REMOTE_PARTICIPANT_IP;
+    remoteLocator.port =
+        advertised != nullptr ? advertised->port : Config::REMOTE_SEDP_PORT;
+    const GuidPrefix_t remotePrefix = m_proxyDataBuffer.m_guid.prefix;
 
-  const Guid_t remotePubReader = {
-      remotePrefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_READER};
-  const Guid_t bootstrapPubReader = {
-      bootstrapPrefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_READER};
-  if (m_buildInEndpoints.sedpPubWriter != nullptr) {
-    m_buildInEndpoints.sedpPubWriter->removeReader(bootstrapPubReader);
-    if (!m_buildInEndpoints.sedpPubWriter->knowReaderId(remotePubReader)) {
+    const Guid_t remotePubWriter = {
+        remotePrefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_WRITER};
+    if (m_proxyDataBuffer.hasPublicationWriter() &&
+        m_buildInEndpoints.sedpPubReader != nullptr &&
+        !m_buildInEndpoints.sedpPubReader->knowWriterId(remotePubWriter)) {
+      m_buildInEndpoints.sedpPubReader->addNewMatchedWriter(
+          WriterProxy{remotePubWriter, remoteLocator});
+    }
+    const Guid_t remoteSubWriter = {
+        remotePrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_WRITER};
+    if (m_proxyDataBuffer.hasSubscriptionWriter() &&
+        m_buildInEndpoints.sedpSubReader != nullptr &&
+        !m_buildInEndpoints.sedpSubReader->knowWriterId(remoteSubWriter)) {
+      m_buildInEndpoints.sedpSubReader->addNewMatchedWriter(
+          WriterProxy{remoteSubWriter, remoteLocator});
+    }
+    const Guid_t remotePubReader = {
+        remotePrefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_READER};
+    if (m_proxyDataBuffer.hasPublicationReader() &&
+        m_buildInEndpoints.sedpPubWriter != nullptr &&
+        !m_buildInEndpoints.sedpPubWriter->knowReaderId(remotePubReader)) {
       m_buildInEndpoints.sedpPubWriter->addNewMatchedReader(
           ReaderProxy{remotePubReader, remoteLocator});
     }
-  }
-
-  const Guid_t remoteSubReader = {
-      remotePrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_READER};
-  const Guid_t bootstrapSubReader = {
-      bootstrapPrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_READER};
-  if (m_buildInEndpoints.sedpSubWriter != nullptr) {
-    m_buildInEndpoints.sedpSubWriter->removeReader(bootstrapSubReader);
-    if (!m_buildInEndpoints.sedpSubWriter->knowReaderId(remoteSubReader)) {
+    const Guid_t remoteSubReader = {
+        remotePrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_READER};
+    if (m_proxyDataBuffer.hasSubscriptionReader() &&
+        m_buildInEndpoints.sedpSubWriter != nullptr &&
+        !m_buildInEndpoints.sedpSubWriter->knowReaderId(remoteSubReader)) {
       m_buildInEndpoints.sedpSubWriter->addNewMatchedReader(
           ReaderProxy{remoteSubReader, remoteLocator});
     }
   }
 
-  printf("[SPDP] SEDP proxies updated with remote GUID prefix\n");
+  // The configured peer now has real routes; drop the bootstrap ones.
+  const GuidPrefix_t bootstrapPrefix{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  if (m_buildInEndpoints.sedpPubWriter != nullptr) {
+    m_buildInEndpoints.sedpPubWriter->removeReader(
+        {bootstrapPrefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_READER});
+  }
+  if (m_buildInEndpoints.sedpSubWriter != nullptr) {
+    m_buildInEndpoints.sedpSubWriter->removeReader(
+        {bootstrapPrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_READER});
+  }
+
+  printf("[SPDP] SEDP proxies updated for the configured peer\n");
 }
 #endif // RTPS_STATIC_PEER_DISCOVERY
 

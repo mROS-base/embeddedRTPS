@@ -264,8 +264,13 @@ void SEDPAgent::tryMatchUnmatchedEndpoints() {
 }
 
 void SEDPAgent::tryMatchUnmatchedEndpointsLocked() {
-  // Try to match remote readers with local writers
+  // Try to match remote readers with local writers. Endpoints whose
+  // participant SPDP has not discovered yet stay cached: matching them now
+  // would create proxies without a tracked participant lease.
   for (auto &proxy : m_unmatchedRemoteReaders) {
+    if (m_part->findRemoteParticipant(proxy.endpointGuid.prefix) == nullptr) {
+      continue;
+    }
     m_part->forEachWriter([&](Writer &writer) {
       if (!proxy.matchesTopicOf(writer.m_attributes) ||
           !qosPoliciesCompatible(writer.m_attributes, proxy) ||
@@ -284,6 +289,9 @@ void SEDPAgent::tryMatchUnmatchedEndpointsLocked() {
 
   // Try to match remote writers with every compatible local reader.
   for (auto &proxy : m_unmatchedRemoteWriters) {
+    if (m_part->findRemoteParticipant(proxy.endpointGuid.prefix) == nullptr) {
+      continue;
+    }
     m_part->forEachReader([&](Reader &reader) {
       if (!proxy.matchesTopicOf(reader.m_attributes) ||
           !qosPoliciesCompatible(proxy, reader.m_attributes) ||
