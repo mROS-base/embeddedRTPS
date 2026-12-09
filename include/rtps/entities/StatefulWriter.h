@@ -197,6 +197,17 @@ public:
 
 private:
   mutable sys_mutex_t m_mutex;
+  // Reader snapshots are copied under m_mutex and used after it is released.
+  // They live in the Writer, not on the calling task's stack: a snapshot of
+  // NUM_READER_PROXIES_PER_WRITER proxies can exceed small task stacks. Each
+  // buffer has its own mutex because the functions using it run on several
+  // tasks.
+  sys_mutex_t m_progressSnapshotMutex;
+  std::array<ReaderProxy, Config::NUM_READER_PROXIES_PER_WRITER>
+      m_progressReaders{};
+  sys_mutex_t m_heartbeatSnapshotMutex;
+  std::array<ReaderProxy, Config::NUM_READER_PROXIES_PER_WRITER>
+      m_heartbeatReaders{};
   ThreadPool *mp_threadPool = nullptr;
 
   PacketInfo m_packetInfo;

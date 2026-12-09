@@ -67,6 +67,11 @@ bool StatefulWriterT<NetworkDriver>::init(TopicData attributes,
 
     return false;
   }
+  if (sys_mutex_new(&m_progressSnapshotMutex) != ERR_OK ||
+      sys_mutex_new(&m_heartbeatSnapshotMutex) != ERR_OK) {
+    SFW_LOG("Failed to create snapshot mutex.\n");
+    return false;
+  }
 
   m_transport = &driver;
   m_attributes = attributes;
@@ -495,8 +500,9 @@ const rtps::CacheChange *StatefulWriterT<NetworkDriver>::newChange(
 }
 
 template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
+  Lock snapshotLock(m_progressSnapshotMutex);
+  auto &readers = m_progressReaders;
   while (true) {
-  std::array<ReaderProxy, Config::NUM_READER_PROXIES_PER_WRITER> readers{};
   uint32_t readerCount = 0;
   SequenceNumber_t sequenceToSend = SEQUENCENUMBER_UNKNOWN;
   {
@@ -1115,7 +1121,8 @@ void StatefulWriterT<NetworkDriver>::sendHeartBeatLoop() {
 
 template <class NetworkDriver>
 void StatefulWriterT<NetworkDriver>::sendHeartBeat() {
-  std::array<ReaderProxy, Config::NUM_READER_PROXIES_PER_WRITER> readers{};
+  Lock snapshotLock(m_heartbeatSnapshotMutex);
+  auto &readers = m_heartbeatReaders;
   uint32_t readerCount = 0;
   Count_t heartbeatCount;
   {

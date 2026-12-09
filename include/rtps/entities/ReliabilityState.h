@@ -277,6 +277,18 @@ inline bool sendSnapshotStillPending(const SequenceNumber_t &cursor,
   return !cursorExhausted && cursor <= snapshot;
 }
 
+// Keep Last can evict the sample the send cursor points at, for example with
+// depth 1 and two publishes before the writer task runs. Move the cursor to
+// the oldest retained sample so transmission continues from there.
+inline void clampSendCursorToHistory(SequenceNumber_t &cursor,
+                                     bool cursorExhausted,
+                                     const SequenceNumber_t &historyMin) {
+  if (!cursorExhausted && historyMin != SEQUENCENUMBER_UNKNOWN &&
+      cursor < historyMin) {
+    cursor = historyMin;
+  }
+}
+
 inline bool sendCursorTargetsRetainedHistory(
     const SequenceNumber_t &cursor, bool cursorExhausted,
     const SequenceNumber_t &historyMin, const SequenceNumber_t &historyMax) {

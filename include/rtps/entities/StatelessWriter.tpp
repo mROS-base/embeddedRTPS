@@ -68,6 +68,9 @@ bool StatelessWriterT<NetworkDriver>::init(TopicData attributes,
 #endif
     return false;
   }
+  if (sys_mutex_new(&m_progressSnapshotMutex) != ERR_OK) {
+    return false;
+  }
 
   m_attributes = attributes;
   m_packetInfo.srcPort = attributes.unicastLocator.port;
@@ -428,13 +431,11 @@ const CacheChange *StatelessWriterT<NetworkDriver>::newChangeCallback(
   for (uint32_t index = 0; index < evictions; ++index) {
     m_history.dropOldest();
   }
-  const SequenceNumber_t newMin = m_history.getSeqNumMin();
-  if (newMin != SEQUENCENUMBER_UNKNOWN &&
-      m_nextSequenceNumberToSend < newMin) {
-    m_nextSequenceNumberToSend = newMin;
-  }
-
   auto *result = m_history.commitPreparedChange(std::move(prepared));
+  // Clamp after the commit: when every retained sample was evicted, the
+  // history minimum is only known once the replacement is stored.
+  clampSendCursorToHistory(m_nextSequenceNumberToSend, m_sendCursorExhausted,
+                           m_history.getSeqNumMin());
   if (result != nullptr) {
     ++m_publishAcceptCount;
   } else {
@@ -496,13 +497,11 @@ const CacheChange *StatelessWriterT<NetworkDriver>::newChange(
   for (uint32_t index = 0; index < evictions; ++index) {
     m_history.dropOldest();
   }
-  const SequenceNumber_t newMin = m_history.getSeqNumMin();
-  if (newMin != SEQUENCENUMBER_UNKNOWN &&
-      m_nextSequenceNumberToSend < newMin) {
-    m_nextSequenceNumberToSend = newMin;
-  }
-
   auto *result = m_history.commitPreparedChange(std::move(prepared));
+  // Clamp after the commit: when every retained sample was evicted, the
+  // history minimum is only known once the replacement is stored.
+  clampSendCursorToHistory(m_nextSequenceNumberToSend, m_sendCursorExhausted,
+                           m_history.getSeqNumMin());
   if (result != nullptr) {
     ++m_publishAcceptCount;
   } else {
@@ -584,6 +583,8 @@ bool StatelessWriterT<NetworkDriver>::isIrrelevant(ChangeKind_t kind) const {
 
 template <typename NetworkDriver>
 void StatelessWriterT<NetworkDriver>::progress() {
+  Lock snapshotLock(m_progressSnapshotMutex);
+  auto &readers = m_progressReaders;
   while (true) {
   // TODO smarter packaging e.g. by creating MessageStruct and serialize after
   // adjusting values Reusing the pbuf is not possible. See
@@ -591,7 +592,6 @@ void StatelessWriterT<NetworkDriver>::progress() {
 
   bool sent = false;
   bool anyReaderMayReceive = false;
-  std::array<ReaderProxy, Config::NUM_READER_PROXIES_PER_WRITER> readers{};
   uint32_t readerCount = 0;
   SequenceNumber_t sequenceToSend = SEQUENCENUMBER_UNKNOWN;
   auto scheduleRetryLocked = [&]() {
@@ -614,6 +614,8 @@ void StatelessWriterT<NetworkDriver>::progress() {
     if (m_sendCursorExhausted) {
       return;
     }
+    clampSendCursorToHistory(m_nextSequenceNumberToSend, m_sendCursorExhausted,
+                             m_history.getSeqNumMin());
     sequenceToSend = m_nextSequenceNumberToSend;
     for (const auto &proxy : m_proxies) {
       if (readerCount < readers.size()) {
