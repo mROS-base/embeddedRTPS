@@ -1195,6 +1195,101 @@ void StatefulWriterT<NetworkDriver>::sendHeartBeat() {
 }
 
 template <class NetworkDriver>
+void StatefulWriterT<NetworkDriver>::assertLiveliness() {
+  {
+    Lock lock{m_mutex};
+    m_isAlive = true;
+    m_lastPublishTimeMs = rtps::getCurrentTimeMs();
+    m_hasAssertedLivelinessOnWire = true;
+    m_lastLivelinessOnWireMs = m_lastPublishTimeMs;
+  }
+  sendLivelinessHeartbeat();
+}
+
+template <class NetworkDriver>
+void StatefulWriterT<NetworkDriver>::assertLivelinessOnWireIfDue() {
+  {
+    Lock lock{m_mutex};
+    const uint32_t nowMs = rtps::getCurrentTimeMs();
+    if (!livelinessAssertionDue(m_hasAssertedLivelinessOnWire,
+                                m_lastLivelinessOnWireMs, m_livelinessLeaseMs,
+                                nowMs)) {
+      return;
+    }
+    m_hasAssertedLivelinessOnWire = true;
+    m_lastLivelinessOnWireMs = nowMs;
+  }
+  sendLivelinessHeartbeat();
+}
+
+template <class NetworkDriver>
+void StatefulWriterT<NetworkDriver>::sendLivelinessHeartbeat() {
+  // Any HEARTBEAT asserts this Writer at the Reader. The L flag means a
+  // manual assertion (RTPS 8.3.7.5) and is set only for MANUAL_BY_TOPIC
+  // Writers; AUTOMATIC Writers are also covered by participant messages.
+  const bool manualByTopic =
+      m_attributes.livelinessKind == LIVELINESS_KIND_MANUAL_BY_TOPIC;
+  Lock snapshotLock(m_heartbeatSnapshotMutex);
+  auto &readers = m_heartbeatReaders;
+  uint32_t readerCount = 0;
+  Count_t heartbeatCount;
+  {
+    Lock lock(m_mutex);
+    if (m_transmissionHeld) {
+      return;
+    }
+    for (const auto &proxy : m_proxies) {
+      if (readerUsesReliabilityProtocol(proxy.reliabilityKind) &&
+          readerCount < readers.size()) {
+        readers[readerCount++] = proxy;
+      }
+    }
+    if (readerCount == 0) {
+      return;
+    }
+    heartbeatCount = m_hbCount;
+    incrementCount(m_hbCount);
+  }
+
+  for (uint32_t index = 0; index < readerCount; ++index) {
+    const ReaderProxy &proxy = readers[index];
+    SequenceNumber_t firstSN;
+    SequenceNumber_t lastSN;
+    {
+      Lock lock(m_mutex);
+      purgeExpiredChangesLocked(rtps::getCurrentTimeMs());
+      const SequenceNumber_t lastWritten =
+          m_history.getLastUsedSequenceNumber();
+      if (!heartbeatSequenceRangeForReader(
+              m_history.getSeqNumMin(), m_history.getSeqNumMax(), lastWritten,
+              proxy.firstRelevantSequence, firstSN, lastSN,
+              proxy.noRelevantSequence)) {
+        // Announce no sample: an empty range after the last one written.
+        lastSN = lastWritten == SEQUENCENUMBER_UNKNOWN
+                     ? SequenceNumber_t{0, 0}
+                     : lastWritten;
+        firstSN = lastSN;
+        ++firstSN;
+      }
+    }
+    PacketInfo info;
+    info.srcPort = m_packetInfo.srcPort;
+    info.destAddr = proxy.remoteLocator.getIp4Address();
+    info.destPort = proxy.remoteLocator.port;
+    if (!MessageFactory::addHeader(
+            info.buffer, m_attributes.endpointGuid.prefix) ||
+        !MessageFactory::addHeartbeat(
+            info.buffer, m_attributes.endpointGuid.entityId,
+            proxy.remoteReaderGuid.entityId, firstSN, lastSN, heartbeatCount,
+            manualByTopic) ||
+        m_transport == nullptr || !m_transport->sendPacket(info)) {
+      Lock lock(m_mutex);
+      ++m_controlSendFailureCount;
+    }
+  }
+}
+
+template <class NetworkDriver>
 void StatefulWriterT<NetworkDriver>::setDeadlineMissedCallback(
     void (*cb)(void *), void *arg) {
   Lock lock{m_mutex};

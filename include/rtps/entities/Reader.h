@@ -125,6 +125,10 @@ public:
   virtual uint32_t getControlSendFailureCount() const { return 0; }
   virtual void checkReliabilityRepair() {}
   virtual void checkLiveliness() {}
+  // A participant liveliness message from prefix asserted every Writer of
+  // that participant whose liveliness kind is livelinessKind.
+  virtual void assertWriterLivelinessOfParticipant(const GuidPrefix_t &,
+                                                   uint32_t) {}
   virtual uint32_t getLivelinessLostCount() const { return 0; }
   virtual uint32_t getLivelinessRecoveredCount() const { return 0; }
 

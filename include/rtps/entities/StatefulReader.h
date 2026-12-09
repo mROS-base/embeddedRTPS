@@ -121,6 +121,8 @@ public:
 
   // Liveliness state machine: detect lost/recovered transitions
   void checkLiveliness() override;
+  void assertWriterLivelinessOfParticipant(const GuidPrefix_t &prefix,
+                                           uint32_t livelinessKind) override;
   uint32_t getLivelinessLostCount() const override {
     Lock lock{m_mutex};
     return m_livelinessLostCount;
@@ -148,8 +150,6 @@ private:
   bool m_hasDeadlineBaseline = false;
   uint32_t m_deadlineMissedCount = 0;
   uint32_t m_livelinessLeaseMs = 0;
-  uint32_t m_lastHeartbeatTimeMs = 0;
-  bool m_hasLivelinessActivity = false;
   void (*m_deadlineMissedCb)(void *) = nullptr;
   void *m_deadlineMissedArg = nullptr;
   void (*m_livelinessLostCb)(void *) = nullptr;
@@ -171,8 +171,6 @@ private:
   uint32_t m_lastRepairProbeTimeMs = 0;
 
   // Liveliness state machine
-  bool m_livelinessStateInitialized = false;
-  bool m_lastAliveState = false;
   uint32_t m_livelinessLostCount = 0;
   uint32_t m_livelinessRecoveredCount = 0;
 };

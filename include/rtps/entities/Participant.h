@@ -114,6 +114,17 @@ public:
   void tryMatchDiscoveredEndpoints();
   const ParticipantProxyData *findRemoteParticipant(const GuidPrefix_t &prefix);
   void refreshRemoteParticipantLiveliness(const GuidPrefix_t &prefix);
+  // Apply a ParticipantMessageData liveliness assertion from prefix.
+  void assertRemoteLiveliness(const GuidPrefix_t &prefix,
+                              uint32_t participantMessageKind);
+  // Calls callback(const ParticipantProxyData &) for every discovered
+  // remote participant, under the participant lock.
+  template <class Callback> void forEachRemoteParticipant(Callback callback) {
+    Lock lock{m_mutex};
+    for (const auto &remote : m_remoteParticipants) {
+      callback(remote);
+    }
+  }
   uint32_t getRemoteParticipantCount();
   MessageReceiver *getMessageReceiver();
   void addHeartbeat(GuidPrefix_t sourceGuidPrefix);

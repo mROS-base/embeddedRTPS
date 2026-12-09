@@ -184,8 +184,8 @@ void SEDPAgent::onNewPublisher(const TopicData &writerData) {
       return;
     }
     if (!reader.addNewMatchedWriter(
-            WriterProxy{writerData.endpointGuid,
-                        writerData.unicastLocator})) {
+            WriterProxy{writerData.endpointGuid, writerData.unicastLocator,
+                        writerData.livelinessKind})) {
       SEDP_LOG("WriterProxy did not admit publisher (capacity) [%s]\n",
                writerData.topicName);
       return;
@@ -299,7 +299,8 @@ void SEDPAgent::tryMatchUnmatchedEndpointsLocked() {
         return;
       }
       const bool matched = reader.addNewMatchedWriter(
-          WriterProxy{proxy.endpointGuid, proxy.unicastLocator});
+          WriterProxy{proxy.endpointGuid, proxy.unicastLocator,
+                      proxy.livelinessKind});
       if (!matched) {
         return;
       }

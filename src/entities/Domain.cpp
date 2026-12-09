@@ -24,7 +24,10 @@ Author: i11 - Embedded Software, RWTH Aachen University
 
 #include "rtps/entities/Domain.h"
 #include "rtps/entities/EndpointQosValidation.h"
+#include "rtps/entities/LivelinessState.h"
 #include "rtps/entities/QosTime.h"
+#include "rtps/messages/MessageFactory.h"
+#include "rtps/messages/ParticipantMessage.h"
 #include "rtps/utils/Log.h"
 #include "rtps/utils/udpUtils.h"
 #ifdef ESP_PLATFORM
@@ -109,7 +112,9 @@ void Domain::qosMonitorLoop() {
         m_monitoredStatefulReaders.load(std::memory_order_acquire);
     for (uint8_t i = 0; i < numWriters; ++i) {
       m_statefulWriters[i].checkDeadlineMissed();
+      m_statefulWriters[i].assertLivelinessOnWireIfDue();
     }
+    assertParticipantLivelinessIfDue();
     for (uint8_t i = 0; i < numReaders; ++i) {
       m_statefulReaders[i].checkDeadlineMissed();
       m_statefulReaders[i].checkReliabilityRepair();
@@ -122,6 +127,99 @@ void Domain::qosMonitorLoop() {
 #endif
   }
   m_qosMonitorActive.store(false, std::memory_order_release);
+}
+
+void Domain::noteWriterLivelinessLease(uint32_t leaseMs) {
+  if (leaseMs == 0) {
+    return;
+  }
+  uint32_t current = m_minWriterLivelinessLeaseMs.load();
+  while ((current == 0 || leaseMs < current) &&
+         !m_minWriterLivelinessLeaseMs.compare_exchange_weak(current,
+                                                             leaseMs)) {
+  }
+}
+
+void Domain::assertParticipantLivelinessIfDue() {
+  const uint32_t leaseMs = m_minWriterLivelinessLeaseMs.load();
+  const uint32_t nowMs = rtps::getCurrentTimeMs();
+  if (!livelinessAssertionDue(m_hasAssertedParticipantLiveliness,
+                              m_lastParticipantLivelinessMs, leaseMs, nowMs)) {
+    return;
+  }
+  m_hasAssertedParticipantLiveliness = true;
+  m_lastParticipantLivelinessMs = nowMs;
+  ++m_participantMessageSN;
+  for (ParticipantId_t id = PARTICIPANT_START_ID; id < m_nextParticipantId;
+       ++id) {
+    Participant &part = m_participants[id];
+    // Collect destinations under the participant lock, send after it.
+    std::array<LocatorIPv4, Config::SPDP_MAX_NUMBER_FOUND_PARTICIPANTS>
+        destinations{};
+    size_t count = 0;
+    part.forEachRemoteParticipant([&](const ParticipantProxyData &remote) {
+      if ((remote.m_availableBuiltInEndpoints &
+           SMElement::BuildInEndpointSet::BIE_PARTICIPANT_MESSAGE_DATA_READER) ==
+              0 ||
+          count >= destinations.size()) {
+        return;
+      }
+      const LocatorIPv4 *destination = nullptr;
+      for (const auto &locator : remote.m_metatrafficUnicastLocatorList) {
+        if (!locator.isValid()) {
+          continue;
+        }
+        if (destination == nullptr || locator.isSameSubnet()) {
+          destination = &locator;
+        }
+        if (locator.isSameSubnet()) {
+          break;
+        }
+      }
+      if (destination != nullptr) {
+        destinations[count++] = *destination;
+      }
+    });
+    for (size_t index = 0; index < count; ++index) {
+      sendParticipantMessage(part, destinations[index]);
+    }
+  }
+}
+
+void Domain::sendParticipantMessage(const Participant &part,
+                                    const LocatorIPv4 &destination) {
+  std::array<uint8_t, PARTICIPANT_MESSAGE_SIZE> message{};
+  if (!serializeParticipantMessage(part.m_guidPrefix,
+                                   PARTICIPANT_MESSAGE_KIND_AUTOMATIC,
+                                   message.data(), message.size())) {
+    return;
+  }
+  PBufWrapper payload(static_cast<DataSize_t>(message.size()));
+  if (!payload.isValid() ||
+      !payload.append(message.data(), static_cast<DataSize_t>(message.size()))) {
+    return;
+  }
+
+  // DATA plus a HEARTBEAT announcing only this sequence number, so a
+  // Reliable remote Reader never waits for earlier, superseded assertions.
+  // The HEARTBEAT count grows with the sequence number.
+  PacketInfo info;
+  info.srcPort = getBuiltInUnicastPort(part.m_participantId);
+  info.destAddr = destination.getIp4Address();
+  info.destPort = static_cast<Ip4Port_t>(destination.port);
+  if (!MessageFactory::addHeader(info.buffer, part.m_guidPrefix) ||
+      !MessageFactory::addSubMessageData(
+          info.buffer, payload, false, m_participantMessageSN,
+          ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_WRITER,
+          ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_READER) ||
+      !MessageFactory::addHeartbeat(
+          info.buffer, ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_WRITER,
+          ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_READER,
+          m_participantMessageSN, m_participantMessageSN,
+          Count_t{static_cast<int32_t>(m_participantMessageSN.low)})) {
+    return;
+  }
+  m_transport.sendPacket(info);
 }
 
 void Domain::receiveCallback(const PacketInfo &packet) {
@@ -457,6 +555,7 @@ rtps::Writer *Domain::createWriter(Participant &part, const char *topicName,
       return nullptr;
     }
     ++m_numStatefulWriters;
+    noteWriterLivelinessLease(livelinessLeaseMs);
     publishMonitoredEndpoints();
     return &writer;
   } else {
@@ -474,6 +573,7 @@ rtps::Writer *Domain::createWriter(Participant &part, const char *topicName,
       return nullptr;
     }
     ++m_numStatelessWriters;
+    noteWriterLivelinessLease(livelinessLeaseMs);
     return &writer;
   }
 }

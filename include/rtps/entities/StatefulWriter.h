@@ -25,11 +25,13 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #ifndef RTPS_STATEFULWRITER_H
 #define RTPS_STATEFULWRITER_H
 
+#include "rtps/discovery/QoSCompatibility.h"
 #include "rtps/discovery/StaticPeerDiscovery.h"
 #include "rtps/entities/ReaderProxy.h"
 #include "rtps/entities/DurabilityState.h"
 #include "rtps/entities/FragmentationCapability.h"
 #include "rtps/entities/Lifespan.h"
+#include "rtps/entities/LivelinessState.h"
 #include "rtps/entities/QosTime.h"
 #include "rtps/entities/ReliabilityState.h"
 #include "rtps/entities/ResourceLimits.h"
@@ -162,12 +164,12 @@ public:
     Lock lock{m_mutex};
     return m_isAlive;
   }
-  // Liveliness: manually assert that this writer is alive
-  void assertLiveliness() override {
-    Lock lock{m_mutex};
-    m_isAlive = true;
-    m_lastPublishTimeMs = rtps::getCurrentTimeMs();
-  }
+  // Liveliness: assert that this writer is alive, on the wire as well.
+  void assertLiveliness() override;
+  // Lease-driven wire assertion: when half the liveliness lease has passed
+  // since the last one, send a HEARTBEAT to every Reliable matched Reader,
+  // independent of acknowledgement state. Called by the QoS monitor.
+  void assertLivelinessOnWireIfDue();
 
   bool addNewMatchedReader(const ReaderProxy &newProxy) override;
   bool knowReaderId(const Guid_t &guid) override {
@@ -241,6 +243,9 @@ private:
   uint32_t m_lifespanDropCount = 0;
   uint32_t m_livelinessLeaseMs = 0;
   bool m_isAlive = true;
+  bool m_hasAssertedLivelinessOnWire = false;
+  uint32_t m_lastLivelinessOnWireMs = 0;
+  void sendLivelinessHeartbeat();
   uint32_t m_maxSamples = 0;
   uint32_t m_maxBytes = 0;
   uint32_t m_publishAttemptCount = 0;

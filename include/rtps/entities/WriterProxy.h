@@ -26,6 +26,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #define RTPS_WRITERPROXY_H
 
 #include "rtps/common/types.h"
+#include "rtps/entities/LivelinessState.h"
 #include "rtps/entities/ReliabilityState.h"
 #include <rtps/common/Locator.h>
 
@@ -41,6 +42,10 @@ struct WriterProxy {
   bool heartbeatSolicitationOutstanding = false;
   bool heartbeatSolicitationConfirmed = false;
   LocatorIPv4 remoteLocator{};
+  // Liveliness kind the remote Writer offers (TopicData::livelinessKind) and
+  // its lease as seen by this Reader.
+  uint32_t livelinessKind = 0;
+  WriterLivelinessState liveliness{};
 
   WriterProxy() = default;
 
@@ -48,6 +53,12 @@ struct WriterProxy {
       : remoteWriterGuid(guid),
         expectedSN(SequenceNumber_t{0, 1}), ackNackCount{1}, hbCount{0},
         remoteLocator(loc) {}
+
+  WriterProxy(const Guid_t &guid, const LocatorIPv4 &loc,
+              uint32_t offeredLivelinessKind)
+      : WriterProxy(guid, loc) {
+    livelinessKind = offeredLivelinessKind;
+  }
 
   // For now, we don't store any packets, so we just request all starting from
   // the next expected

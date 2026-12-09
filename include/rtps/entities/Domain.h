@@ -131,6 +131,19 @@ private:
   void publishMonitoredEndpoints();
   sys_thread_t m_qosMonitorThread{};
 
+  // Smallest finite liveliness lease of any local Writer (0: none). The
+  // participant asserts AUTOMATIC liveliness through the built-in
+  // participant-message endpoint at half this lease, so idle Writers stay
+  // alive at remote Readers. The other fields are used by the monitor only.
+  std::atomic<uint32_t> m_minWriterLivelinessLeaseMs{0};
+  bool m_hasAssertedParticipantLiveliness = false;
+  uint32_t m_lastParticipantLivelinessMs = 0;
+  SequenceNumber_t m_participantMessageSN{0, 0};
+  void noteWriterLivelinessLease(uint32_t leaseMs);
+  void assertParticipantLivelinessIfDue();
+  void sendParticipantMessage(const Participant &part,
+                              const LocatorIPv4 &destination);
+
   void receiveCallback(const PacketInfo &packet);
   GuidPrefix_t generateGuidPrefix(ParticipantId_t id) const;
   void createBuiltinWritersAndReaders(Participant &part);

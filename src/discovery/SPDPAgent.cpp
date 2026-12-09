@@ -542,7 +542,9 @@ void SPDPAgent::addParticipantParameters() {
                           BuildInEndpointSet::DISC_BIE_PUBLICATION_ANNOUNCER |
                           BuildInEndpointSet::DISC_BIE_PUBLICATION_DETECTOR |
                           BuildInEndpointSet::DISC_BIE_SUBSCRIPTION_ANNOUNCER |
-                          BuildInEndpointSet::DISC_BIE_SUBSCRIPTION_DETECTOR);
+                          BuildInEndpointSet::DISC_BIE_SUBSCRIPTION_DETECTOR |
+                          BuildInEndpointSet::BIE_PARTICIPANT_MESSAGE_DATA_WRITER |
+                          BuildInEndpointSet::BIE_PARTICIPANT_MESSAGE_DATA_READER);
 
   endCurrentList();
 }

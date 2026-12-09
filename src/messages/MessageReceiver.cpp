@@ -23,6 +23,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 */
 
 #include "rtps/messages/MessageReceiver.h"
+#include "rtps/messages/ParticipantMessage.h"
 #include <rtps/entities/Participant.h>
 
 #include "rtps/entities/Reader.h"
@@ -200,6 +201,26 @@ bool MessageReceiver::processDataSubmessage(
       dataHeaderSize - SubmessageHeader::getRawSize();
   if (submsgHeader.octetsToNextHeader < fixedBodySize) {
     return false;
+  }
+
+  if (dataSubmsg.writerId == ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_WRITER) {
+    // Built-in participant-message endpoint: liveliness assertions, which
+    // may carry inline QoS (key hash). No local Reader entity is needed.
+    const uint8_t *payload = nullptr;
+    size_t payloadSize = 0;
+    GuidPrefix_t assertedPrefix;
+    uint32_t kind = 0;
+    if (locateDataPayload(
+            msgInfo.getPointerToCurrentPos() + SubmessageHeader::getRawSize(),
+            submsgHeader.octetsToNextHeader,
+            (submsgHeader.flags & FLAG_LITTLE_ENDIAN) != 0,
+            (submsgHeader.flags & FLAG_INLINE_QOS) != 0, payload,
+            payloadSize) &&
+        parseParticipantMessage(payload, payloadSize, assertedPrefix, kind) &&
+        assertedPrefix == sourceGuidPrefix) {
+      mp_part->assertRemoteLiveliness(sourceGuidPrefix, kind);
+    }
+    return true;
   }
 
   const uint8_t *serializedData =

@@ -160,6 +160,7 @@ void StatefulReaderT<NetworkDriver>::newChange(
         } else {
           proxy.highestObservedSN = SEQUENCENUMBER_UNKNOWN;
         }
+        proxy.liveliness.assertAt(rtps::getCurrentTimeMs());
         shouldDeliver = true;
         break;
       }
@@ -198,12 +199,6 @@ void StatefulReaderT<NetworkDriver>::newChange(
       m_nextDeadlineTimeMs =
           m_deadlineMs > 0 ? m_lastReceiveTimeMs + m_deadlineMs : 0;
       m_hasDeadlineBaseline = m_deadlineMs > 0;
-      m_lastHeartbeatTimeMs = m_lastReceiveTimeMs;
-      m_hasLivelinessActivity = true;
-      if (!m_livelinessStateInitialized) {
-        m_livelinessStateInitialized = true;
-        m_lastAliveState = true;
-      }
       ++m_receivedCount;
     }
   }
@@ -361,13 +356,8 @@ bool StatefulReaderT<NetworkDriver>::onNewHeartbeat(
     writer->hasHeartbeatCount = true;
     recordHeartbeatHigh(writer->highestObservedSN, msg.firstSN, msg.lastSN);
 
-    // Update Liveliness: heartbeat proves writer is alive
-    m_lastHeartbeatTimeMs = rtps::getCurrentTimeMs();
-    m_hasLivelinessActivity = true;
-    if (!m_livelinessStateInitialized) {
-      m_livelinessStateInitialized = true;
-      m_lastAliveState = true;
-    }
+    // A HEARTBEAT asserts the liveliness of this Writer only.
+    writer->liveliness.assertAt(rtps::getCurrentTimeMs());
 
     info.destAddr = writer->remoteLocator.getIp4Address();
     info.destPort = writer->remoteLocator.port;
@@ -533,9 +523,14 @@ template <class NetworkDriver>
 bool StatefulReaderT<NetworkDriver>::isWriterAlive() const {
   Lock lock{m_mutex};
   if (m_livelinessLeaseMs == 0) return true;
-  if (!m_hasLivelinessActivity) return false;
-  return qosLeaseAlive(m_lastHeartbeatTimeMs, m_livelinessLeaseMs,
-                       rtps::getCurrentTimeMs());
+  const uint32_t nowMs = rtps::getCurrentTimeMs();
+  // MemoryPool has no const iterator; the loop only reads.
+  for (const auto &proxy : const_cast<decltype(m_proxies) &>(m_proxies)) {
+    if (proxy.liveliness.isAlive(m_livelinessLeaseMs, nowMs)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 template <class NetworkDriver>
@@ -562,32 +557,54 @@ bool StatefulReaderT<NetworkDriver>::checkDeadlineMissed() {
 
 template <class NetworkDriver>
 void StatefulReaderT<NetworkDriver>::checkLiveliness() {
-  void (*callback)(void *) = nullptr;
-  void *callbackArg = nullptr;
+  // Each matched Writer has its own lease; every transition of a Writer is
+  // reported once, as DDS LIVELINESS_CHANGED does.
+  uint32_t lost = 0;
+  uint32_t recovered = 0;
+  void (*lostCallback)(void *) = nullptr;
+  void *lostArg = nullptr;
+  void (*recoveredCallback)(void *) = nullptr;
+  void *recoveredArg = nullptr;
   {
     Lock lock{m_mutex};
-    const bool alive = qosLeaseAlive(m_lastHeartbeatTimeMs,
-                                     m_livelinessLeaseMs,
-                                     rtps::getCurrentTimeMs());
-    const auto transition = evaluateLivelinessTransition(
-        m_livelinessLeaseMs > 0, m_livelinessStateInitialized,
-        m_hasLivelinessActivity, m_lastAliveState, alive);
-    if (transition == LivelinessTransition::NONE) {
+    if (m_livelinessLeaseMs == 0) {
       return;
     }
-    if (transition == LivelinessTransition::LOST) {
-      ++m_livelinessLostCount;
-      callback = m_livelinessLostCb;
-      callbackArg = m_livelinessLostArg;
-    } else {
-      ++m_livelinessRecoveredCount;
-      callback = m_livelinessRecoveredCb;
-      callbackArg = m_livelinessRecoveredArg;
+    const uint32_t nowMs = rtps::getCurrentTimeMs();
+    for (auto &proxy : m_proxies) {
+      const auto transition =
+          proxy.liveliness.update(m_livelinessLeaseMs, nowMs);
+      if (transition == LivelinessTransition::LOST) {
+        ++lost;
+      } else if (transition == LivelinessTransition::RECOVERED) {
+        ++recovered;
+      }
     }
-    m_lastAliveState = alive;
+    m_livelinessLostCount += lost;
+    m_livelinessRecoveredCount += recovered;
+    lostCallback = m_livelinessLostCb;
+    lostArg = m_livelinessLostArg;
+    recoveredCallback = m_livelinessRecoveredCb;
+    recoveredArg = m_livelinessRecoveredArg;
   }
-  if (callback != nullptr) {
-    callback(callbackArg);
+  for (uint32_t i = 0; lostCallback != nullptr && i < lost; ++i) {
+    lostCallback(lostArg);
+  }
+  for (uint32_t i = 0; recoveredCallback != nullptr && i < recovered; ++i) {
+    recoveredCallback(recoveredArg);
+  }
+}
+
+template <class NetworkDriver>
+void StatefulReaderT<NetworkDriver>::assertWriterLivelinessOfParticipant(
+    const GuidPrefix_t &prefix, uint32_t livelinessKind) {
+  Lock lock{m_mutex};
+  const uint32_t nowMs = rtps::getCurrentTimeMs();
+  for (auto &proxy : m_proxies) {
+    if (proxy.remoteWriterGuid.prefix == prefix &&
+        proxy.livelinessKind == livelinessKind) {
+      proxy.liveliness.assertAt(nowMs);
+    }
   }
 }
 

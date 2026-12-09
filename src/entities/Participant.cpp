@@ -28,6 +28,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/entities/Reader.h"
 #include "rtps/entities/Writer.h"
 #include "rtps/messages/MessageReceiver.h"
+#include "rtps/messages/ParticipantMessage.h"
 #include "rtps/utils/Log.h"
 
 #if PARTICIPANT_VERBOSE && RTPS_GLOBAL_VERBOSE
@@ -393,6 +394,18 @@ Participant::findRemoteParticipant(const GuidPrefix_t &prefix) {
   };
   Lock lock{m_mutex};
   return m_remoteParticipants.find(thunk, &isElementToFind);
+}
+
+void Participant::assertRemoteLiveliness(const GuidPrefix_t &prefix,
+                                         uint32_t participantMessageKind) {
+  uint32_t livelinessKind = 0;
+  if (prefix == m_guidPrefix ||
+      !livelinessKindAssertedBy(participantMessageKind, livelinessKind)) {
+    return;
+  }
+  forEachReader([&](Reader &reader) {
+    reader.assertWriterLivelinessOfParticipant(prefix, livelinessKind);
+  });
 }
 
 void Participant::refreshRemoteParticipantLiveliness(

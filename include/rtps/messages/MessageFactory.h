@@ -209,7 +209,7 @@ bool addSubMessageData(Buffer &buffer, const Buffer &filledPayload,
 template <class Buffer>
 bool addHeartbeat(Buffer &buffer, EntityId_t writerId, EntityId_t readerId,
                   SequenceNumber_t firstSN, SequenceNumber_t lastSN,
-                  Count_t count) {
+                  Count_t count, bool assertsLiveliness = false) {
   SubmessageHeartbeat subMsg;
   subMsg.header.submessageId = SubmessageKind::HEARTBEAT;
   subMsg.header.octetsToNextHeader =
@@ -220,6 +220,9 @@ bool addHeartbeat(Buffer &buffer, EntityId_t writerId, EntityId_t readerId,
   subMsg.header.flags = FLAG_BIG_ENDIAN;
 #endif
   // Force response by not setting final flag.
+  if (assertsLiveliness) {
+    subMsg.header.flags |= FLAG_HB_LIVELINESS;
+  }
 
   subMsg.writerId = writerId;
   subMsg.readerId = readerId;
