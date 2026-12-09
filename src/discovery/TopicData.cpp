@@ -119,9 +119,8 @@ bool TopicData::readFromUcdrBuffer(ucdrBuffer &buffer) {
       if (length != 12) {
         return false;
       }
-      buffer.iterator += 4;
-      buffer.last_data_size = 1;
-      if (!ucdr_deserialize_uint32_t(&buffer, &livelinessSec) ||
+      if (!ucdr_deserialize_uint32_t(&buffer, &livelinessKind) ||
+          !ucdr_deserialize_uint32_t(&buffer, &livelinessSec) ||
           !ucdr_deserialize_uint32_t(&buffer, &livelinessFraction)) {
         return false;
       }
@@ -286,7 +285,7 @@ bool TopicData::serializeIntoUcdrBuffer(ucdrBuffer &buffer) const {
   // PID_LIVELINESS - lease duration
   ucdr_serialize_uint16_t(&buffer, ParameterId::PID_LIVELINESS);
   ucdr_serialize_uint16_t(&buffer, 12);      // kind(4) + duration(8)
-  ucdr_serialize_uint32_t(&buffer, 0);       // AUTOMATIC
+  ucdr_serialize_uint32_t(&buffer, livelinessKind);
   ucdr_serialize_uint32_t(&buffer, livelinessSec);
   ucdr_serialize_uint32_t(&buffer, livelinessFraction);
 

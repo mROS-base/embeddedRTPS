@@ -54,6 +54,8 @@ struct TopicData {
   uint32_t lifespanFraction = 0xFFFFFFFF;
   uint32_t livelinessSec = 0x7FFFFFFF;
   uint32_t livelinessFraction = 0xFFFFFFFF;
+  // 0 = AUTOMATIC, 1 = MANUAL_BY_PARTICIPANT, 2 = MANUAL_BY_TOPIC
+  uint32_t livelinessKind = 0;
   uint32_t historyKind = 0;   // 0 = KEEP_LAST, 1 = KEEP_ALL
   uint32_t historyDepth = 0;  // 0 = unspecified
   uint32_t maxSamples = 0;  // 0 = unlimited
@@ -97,6 +99,7 @@ struct TopicDataCompressed {
   uint32_t lifespanFraction = 0xFFFFFFFF;
   uint32_t livelinessSec = 0x7FFFFFFF;
   uint32_t livelinessFraction = 0xFFFFFFFF;
+  uint32_t livelinessKind = 0;
   uint32_t historyKind = 0;
   uint32_t historyDepth = 0;
   uint32_t maxSamples = 0;
@@ -118,6 +121,7 @@ struct TopicDataCompressed {
     lifespanFraction = topic_data.lifespanFraction;
     livelinessSec = topic_data.livelinessSec;
     livelinessFraction = topic_data.livelinessFraction;
+    livelinessKind = topic_data.livelinessKind;
     historyKind = topic_data.historyKind;
     historyDepth = topic_data.historyDepth;
     maxSamples = topic_data.maxSamples;
