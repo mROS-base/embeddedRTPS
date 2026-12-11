@@ -553,15 +553,18 @@ bool Participant::checkAndResetHeartbeats() {
 
 rtps::SPDPAgent &Participant::getSPDPAgent() { return m_spdpAgent; }
 
-void Participant::addBuiltInEndpoints(BuiltInEndpoints &endpoints) {
+bool Participant::addBuiltInEndpoints(BuiltInEndpoints &endpoints) {
   // SPDP, SEDP publications, SEDP subscriptions and ParticipantMessage: with
   // room for these four of each kind the registrations below cannot fail.
   static_assert(Config::NUM_WRITERS_PER_PARTICIPANT >= 4 &&
                     Config::NUM_READERS_PER_PARTICIPANT >= 4,
                 "a participant needs room for its built-in endpoints");
+  // SEDP first: SPDP may already send an announcement in init().
+  if (!m_sedpAgent.init(*this, endpoints) ||
+      !m_spdpAgent.init(*this, endpoints)) {
+    return false;
+  }
   m_hasBuilInEndpoints = true;
-  m_spdpAgent.init(*this, endpoints);
-  m_sedpAgent.init(*this, endpoints);
 
   // This needs to be done after initializing the agents
   addWriter(endpoints.spdpWriter);
@@ -578,6 +581,7 @@ void Participant::addBuiltInEndpoints(BuiltInEndpoints &endpoints) {
     addWriter(endpoints.participantMessageWriter);
     addReader(endpoints.participantMessageReader);
   }
+  return true;
 }
 
 void Participant::receiveParticipantMessage(void *callee,

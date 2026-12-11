@@ -46,10 +46,10 @@ SPDPAgent::~SPDPAgent() {
   }
 }
 
-void SPDPAgent::init(Participant &participant, BuiltInEndpoints &endpoints) {
-  if (sys_mutex_new(&m_mutex) != ERR_OK) {
+bool SPDPAgent::init(Participant &participant, BuiltInEndpoints &endpoints) {
+  if (!initialized && sys_mutex_new(&m_mutex) != ERR_OK) {
     SPDP_LOG("Could not alloc mutex");
-    return;
+    return false;
   }
   mp_participant = &participant;
   m_buildInEndpoints = endpoints;
@@ -74,6 +74,7 @@ void SPDPAgent::init(Participant &participant, BuiltInEndpoints &endpoints) {
 #endif
 
   initialized = true;
+  return true;
 }
 
 bool SPDPAgent::start() {

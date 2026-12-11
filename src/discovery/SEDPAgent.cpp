@@ -47,10 +47,19 @@ using rtps::SEDPAgent;
 #define SEDP_LOG(...) //
 #endif
 
-void SEDPAgent::init(Participant &part, const BuiltInEndpoints &endpoints) {
-  if (sys_mutex_new(&m_mutex) != ERR_OK) {
-    SEDP_LOG("SEDPAgent failed to create mutex\n");
-    return;
+SEDPAgent::~SEDPAgent() {
+  if (m_mutexCreated) {
+    sys_mutex_free(&m_mutex);
+  }
+}
+
+bool SEDPAgent::init(Participant &part, const BuiltInEndpoints &endpoints) {
+  if (!m_mutexCreated) {
+    if (sys_mutex_new(&m_mutex) != ERR_OK) {
+      SEDP_LOG("SEDPAgent failed to create mutex\n");
+      return false;
+    }
+    m_mutexCreated = true;
   }
 
   m_part = &part;
@@ -62,6 +71,7 @@ void SEDPAgent::init(Participant &part, const BuiltInEndpoints &endpoints) {
     m_endpoints.sedpSubReader->registerCallback(receiveCallbackSubscriber,
                                                 this);
   }
+  return true;
 }
 
 void SEDPAgent::registerOnNewPublisherMatchedCallback(

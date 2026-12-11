@@ -138,7 +138,9 @@ public:
 
   bool hasReaderWithMulticastLocator(ip4_addr_t address);
 
-  void addBuiltInEndpoints(BuiltInEndpoints &endpoints);
+  // False if the SPDP or SEDP agent could not be initialized; then nothing
+  // is registered.
+  bool addBuiltInEndpoints(BuiltInEndpoints &endpoints);
   void newMessage(const uint8_t *data, DataSize_t size);
 
   SPDPAgent &getSPDPAgent();

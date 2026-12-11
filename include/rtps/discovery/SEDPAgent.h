@@ -38,7 +38,9 @@ class Reader;
 
 class SEDPAgent {
 public:
-  void init(Participant &part, const BuiltInEndpoints &endpoints);
+  ~SEDPAgent();
+  // False if the mutex could not be created. May be called again after that.
+  bool init(Participant &part, const BuiltInEndpoints &endpoints);
   // Announce a local endpoint and match it. False when the announcement could
   // not be serialized or queued; then nothing is matched.
   bool addWriter(Writer &writer);
@@ -77,6 +79,7 @@ private:
                               const char *operation);
   Participant *m_part;
   sys_mutex_t m_mutex;
+  bool m_mutexCreated = false;
   uint8_t m_buffer[600]; // TODO check size, currently changed from 300 to 600
                          // (FastDDS gives too many options)
   BuiltInEndpoints m_endpoints;

@@ -54,7 +54,8 @@ class ReaderCacheChange;
 class SPDPAgent {
 public:
   ~SPDPAgent();
-  void init(Participant &participant, BuiltInEndpoints &endpoints);
+  // False if the mutex could not be created. May be called again after that.
+  bool init(Participant &participant, BuiltInEndpoints &endpoints);
   // False if the announcement task could not be created.
   bool start();
   void stop();

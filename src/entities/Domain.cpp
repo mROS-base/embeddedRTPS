@@ -97,6 +97,12 @@ bool Domain::completeInit() {
       spdpStarted = false;
     }
   }
+  if (!spdpStarted) {
+    // Do not leave the other participants announcing a Domain that failed.
+    for (auto i = 0; i < m_nextParticipantId; i++) {
+      m_participants[i].getSPDPAgent().stop();
+    }
+  }
   bool monitorStarted = true;
   if (m_initComplete && !m_qosMonitorRunning.exchange(true)) {
     m_qosMonitorActive.store(true, std::memory_order_release);
@@ -407,7 +413,10 @@ bool Domain::createBuiltinWritersAndReaders(Participant &part) {
   endpoints.participantMessageReader = &participantMessageReader;
   endpoints.participantMessageWriter = &participantMessageWriter;
 
-  part.addBuiltInEndpoints(endpoints);
+  if (!part.addBuiltInEndpoints(endpoints)) {
+    rollback();
+    return false;
+  }
   publishMonitoredEndpoints();
   return true;
 }
