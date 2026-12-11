@@ -65,11 +65,11 @@ bool SPDPAgent::init(Participant &participant, BuiltInEndpoints &endpoints) {
   // announcement by unicast to the configured peer and register SEDP proxies
   // for it, for networks that drop UDP multicast.
   sendSpdpUnicast();
-  printf("[SPDP] Unicast SPDP announcement sent to %d.%d.%d.%d:%d (%u bytes payload)\n",
-         Config::REMOTE_PARTICIPANT_IP[0], Config::REMOTE_PARTICIPANT_IP[1],
-         Config::REMOTE_PARTICIPANT_IP[2], Config::REMOTE_PARTICIPANT_IP[3],
-         Config::REMOTE_SPDP_PORT,
-         (unsigned int)ucdr_buffer_length(&m_microbuffer));
+  SPDP_LOG("Unicast SPDP announcement sent to %d.%d.%d.%d:%d (%u bytes payload)",
+           Config::REMOTE_PARTICIPANT_IP[0], Config::REMOTE_PARTICIPANT_IP[1],
+           Config::REMOTE_PARTICIPANT_IP[2], Config::REMOTE_PARTICIPANT_IP[3],
+           Config::REMOTE_SPDP_PORT,
+           (unsigned int)ucdr_buffer_length(&m_microbuffer));
   registerSedpBuiltinEndpoints();
 #endif
 
@@ -314,16 +314,18 @@ void SPDPAgent::sendSpdpUnicast() {
   info.destAddr = destIp;
   info.destPort = Config::REMOTE_SPDP_PORT;
 
-  MessageFactory::addHeader(info.buffer, mp_participant->m_guidPrefix);
-  MessageFactory::addSubMessageTimeStamp(info.buffer);
-
+  const DataSize_t size = ucdr_buffer_length(&m_microbuffer);
   PBufWrapper payload;
-  payload.reserve(ucdr_buffer_length(&m_microbuffer));
-  payload.append(m_outputBuffer.data(), ucdr_buffer_length(&m_microbuffer));
-
-  MessageFactory::addSubMessageData(
-      info.buffer, payload, false, SequenceNumber_t{0, 1},
-      ENTITYID_SPDP_BUILTIN_PARTICIPANT_WRITER, ENTITYID_UNKNOWN);
+  if (!MessageFactory::addHeader(info.buffer, mp_participant->m_guidPrefix) ||
+      !MessageFactory::addSubMessageTimeStamp(info.buffer) ||
+      !payload.reserve(size) ||
+      !payload.append(m_outputBuffer.data(), size) ||
+      !MessageFactory::addSubMessageData(
+          info.buffer, payload, false, SequenceNumber_t{0, 1},
+          ENTITYID_SPDP_BUILTIN_PARTICIPANT_WRITER, ENTITYID_UNKNOWN)) {
+    printf("[SPDP] could not build the unicast SPDP announcement\n");
+    return;
+  }
 
   m_buildInEndpoints.spdpWriter->sendRawPacket(info);
 }
@@ -344,7 +346,7 @@ void SPDPAgent::registerSedpBuiltinEndpoints() {
   // We don't know the remote participant's GUID prefix yet (SPDP hasn't
   // arrived). Use a zero prefix; ROS 2 routes SEDP by writer entity ID
   // regardless of GUID prefix for initial matching.
-  GuidPrefix_t zeroPrefix{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  const GuidPrefix_t zeroPrefix = GUIDPREFIX_UNKNOWN;
 
   // ESP32's SEDP pub writer → ROS 2's SEDP pub reader
   remoteLocator.port = Config::REMOTE_SEDP_PORT;
@@ -371,10 +373,10 @@ void SPDPAgent::registerSedpBuiltinEndpoints() {
     m_buildInEndpoints.sedpSubWriter->addNewMatchedReader(proxy);
   }
 
-  printf("[SPDP] SEDP builtin endpoints registered for %d.%d.%d.%d:%d\n",
-         Config::REMOTE_PARTICIPANT_IP[0], Config::REMOTE_PARTICIPANT_IP[1],
-         Config::REMOTE_PARTICIPANT_IP[2], Config::REMOTE_PARTICIPANT_IP[3],
-         Config::REMOTE_SEDP_PORT);
+  SPDP_LOG("SEDP builtin endpoints registered for %d.%d.%d.%d:%d",
+           Config::REMOTE_PARTICIPANT_IP[0], Config::REMOTE_PARTICIPANT_IP[1],
+           Config::REMOTE_PARTICIPANT_IP[2], Config::REMOTE_PARTICIPANT_IP[3],
+           Config::REMOTE_SEDP_PORT);
 }
 
 void SPDPAgent::updateSedpEndpointProxies(bool reachableByAdvertisedLocator) {
@@ -429,7 +431,7 @@ void SPDPAgent::updateSedpEndpointProxies(bool reachableByAdvertisedLocator) {
         {bootstrapPrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_READER});
   }
 
-  printf("[SPDP] SEDP proxies updated for the configured peer\n");
+  SPDP_LOG("SEDP proxies updated for the configured peer");
 }
 #endif // RTPS_STATIC_PEER_DISCOVERY
 

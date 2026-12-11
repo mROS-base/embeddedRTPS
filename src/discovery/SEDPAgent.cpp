@@ -419,11 +419,11 @@ bool SEDPAgent::announceEndpointLocked(Writer *sedpWriter,
     printf("[SEDP] %s: no SEDP writer to announce with\n", operation);
     return false;
   }
-  printf("[SEDP] %s: topic=%s type=%s entity=0x%02x%02x%02x\n", operation,
-         attributes.topicName, attributes.typeName,
-         attributes.endpointGuid.entityId.entityKey[0],
-         attributes.endpointGuid.entityId.entityKey[1],
-         attributes.endpointGuid.entityId.entityKey[2]);
+  SEDP_LOG("%s: topic=%s type=%s entity=0x%02x%02x%02x", operation,
+           attributes.topicName, attributes.typeName,
+           attributes.endpointGuid.entityId.entityKey[0],
+           attributes.endpointGuid.entityId.entityKey[1],
+           attributes.endpointGuid.entityId.entityKey[2]);
 
   ucdrBuffer microbuffer;
   ucdr_init_buffer(&microbuffer, m_buffer,
