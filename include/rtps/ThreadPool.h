@@ -82,7 +82,7 @@ public:
 private:
   receiveJumppad_fp m_receiveJumppad;
   void *m_callee;
-  bool m_running = false;
+  std::atomic<bool> m_running{false}; // read by the workers
   // Workers that were started and have not left their loop yet.
   std::atomic<uint32_t> m_liveWorkers{0};
   // Packets in the incoming queue, for RxStats::queueDepthMax.
