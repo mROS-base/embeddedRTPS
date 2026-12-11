@@ -111,6 +111,9 @@ public:
   bool addNewRemoteParticipant(const ParticipantProxyData &remotePart);
   bool removeRemoteParticipant(const GuidPrefix_t &prefix);
   void removeAllEntitiesOfParticipant(const GuidPrefix_t &prefix);
+  // Unmatch one remote endpoint that its participant disposed.
+  void removeRemoteWriter(const Guid_t &writerGuid);
+  void removeRemoteReader(const Guid_t &readerGuid);
   void tryMatchDiscoveredEndpoints();
   const ParticipantProxyData *findRemoteParticipant(const GuidPrefix_t &prefix);
   void refreshRemoteParticipantLiveliness(const GuidPrefix_t &prefix);
@@ -146,6 +149,7 @@ public:
   // knowWriterId() fails (e.g. SEDP message lost).
   void addWriterToReaderMapping(const Guid_t &writerGuid, Reader *reader);
   void removeWriterToReaderMappings(const GuidPrefix_t &guidPrefix);
+  void removeWriterToReaderMapping(const Guid_t &writerGuid);
   Reader *lookupReaderByWriterGuid(const Guid_t &writerGuid) const;
 
 private:
@@ -184,6 +188,8 @@ private:
   // Writer GUID → Reader mapping table (for StatelessReader fallback)
   static const uint8_t MAX_WRITER_READER_MAPPINGS =
       Config::NUM_STATELESS_READERS;
+  template <class Predicate>
+  void removeWriterToReaderMappingsIf(Predicate shouldRemove);
   struct WriterReaderMapping {
     Guid_t writerGuid;
     Reader *reader;

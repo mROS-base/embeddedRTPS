@@ -23,6 +23,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 */
 
 #include "rtps/discovery/SEDPAgent.h"
+#include "rtps/discovery/EndpointDisposal.h"
 #include "rtps/discovery/QoSCompatibility.h"
 #include "rtps/discovery/TopicData.h"
 #include "rtps/entities/Participant.h"
@@ -87,10 +88,10 @@ void SEDPAgent::receiveCallbackSubscriber(
 }
 
 void SEDPAgent::onNewPublisher(const ReaderCacheChange &change) {
-  if (change.kind != ChangeKind_t::ALIVE) {
+  Lock lock{m_mutex};
+  if (removeDisposedEndpoint(change, true)) {
     return;
   }
-  Lock lock{m_mutex};
 #if SEDP_VERBOSE
   SEDP_LOG("New publisher\n");
 #endif
@@ -164,6 +165,34 @@ void SEDPAgent::removeUnmatchedEntitiesOfParticipantLocked(
   m_unmatchedRemoteWriters.remove(thunk, &isElementToRemove);
 }
 
+// Called with m_mutex held. Returns true when change was not a new or updated
+// endpoint, so the caller has nothing left to do with it.
+bool SEDPAgent::removeDisposedEndpoint(const ReaderCacheChange &change,
+                                       bool isWriter) {
+  if (change.kind == ChangeKind_t::ALIVE) {
+    return false;
+  }
+  Guid_t endpointGuid{};
+  if (!disposedEndpointGuid(change.kind, change.keyHash,
+                            change.writerGuid.prefix, endpointGuid)) {
+    return true;
+  }
+  auto isElementToRemove = [&](const TopicDataCompressed &topicData) {
+    return topicData.endpointGuid == endpointGuid;
+  };
+  auto thunk = [](void *arg, const TopicDataCompressed &value) {
+    return (*static_cast<decltype(isElementToRemove) *>(arg))(value);
+  };
+  if (isWriter) {
+    m_unmatchedRemoteWriters.remove(thunk, &isElementToRemove);
+    m_part->removeRemoteWriter(endpointGuid);
+  } else {
+    m_unmatchedRemoteReaders.remove(thunk, &isElementToRemove);
+    m_part->removeRemoteReader(endpointGuid);
+  }
+  return true;
+}
+
 uint32_t SEDPAgent::getNumRemoteUnmatchedReaders() {
   return m_unmatchedRemoteReaders.getNumElements();
 }
@@ -206,10 +235,10 @@ void SEDPAgent::onNewPublisher(const TopicData &writerData) {
 }
 
 void SEDPAgent::onNewSubscriber(const ReaderCacheChange &change) {
-  if (change.kind != ChangeKind_t::ALIVE) {
+  Lock lock{m_mutex};
+  if (removeDisposedEndpoint(change, false)) {
     return;
   }
-  Lock lock{m_mutex};
 #if SEDP_VERBOSE
   SEDP_LOG("New subscriber\n");
 #endif

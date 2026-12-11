@@ -288,11 +288,12 @@ void Participant::addWriterToReaderMapping(const Guid_t &writerGuid,
   }
 }
 
-void Participant::removeWriterToReaderMappings(const GuidPrefix_t &guidPrefix) {
+template <class Predicate>
+void Participant::removeWriterToReaderMappingsIf(Predicate shouldRemove) {
   Lock lock{m_mappingMutex};
   uint8_t writeIdx = 0;
   for (uint8_t readIdx = 0; readIdx < m_numWriterReaderMappings; ++readIdx) {
-    if (m_writerReaderMappings[readIdx].writerGuid.prefix != guidPrefix) {
+    if (!shouldRemove(m_writerReaderMappings[readIdx].writerGuid)) {
       if (writeIdx != readIdx) {
         m_writerReaderMappings[writeIdx] = m_writerReaderMappings[readIdx];
       }
@@ -300,6 +301,16 @@ void Participant::removeWriterToReaderMappings(const GuidPrefix_t &guidPrefix) {
     }
   }
   m_numWriterReaderMappings = writeIdx;
+}
+
+void Participant::removeWriterToReaderMappings(const GuidPrefix_t &guidPrefix) {
+  removeWriterToReaderMappingsIf(
+      [&](const Guid_t &writerGuid) { return writerGuid.prefix == guidPrefix; });
+}
+
+void Participant::removeWriterToReaderMapping(const Guid_t &writerGuid) {
+  removeWriterToReaderMappingsIf(
+      [&](const Guid_t &mapped) { return mapped == writerGuid; });
 }
 
 rtps::Reader *
@@ -423,6 +434,19 @@ void Participant::removeAllEntitiesOfParticipant(const GuidPrefix_t &prefix) {
   }
 
   removeWriterToReaderMappings(prefix);
+}
+
+void Participant::removeRemoteWriter(const Guid_t &writerGuid) {
+  for (auto i = 0; i < m_numReaders; i++) {
+    m_readers[i]->removeWriter(writerGuid);
+  }
+  removeWriterToReaderMapping(writerGuid);
+}
+
+void Participant::removeRemoteReader(const Guid_t &readerGuid) {
+  for (auto i = 0; i < m_numWriters; i++) {
+    m_writers[i]->removeReader(readerGuid);
+  }
 }
 
 void Participant::tryMatchDiscoveredEndpoints() {

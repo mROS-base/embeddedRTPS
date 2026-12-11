@@ -92,6 +92,7 @@ private:
       m_unmatchedRemoteReaders;
 
   void addUnmatchedRemoteWriter(const TopicData &writerData);
+  bool removeDisposedEndpoint(const ReaderCacheChange &change, bool isWriter);
   void addUnmatchedRemoteReader(const TopicData &readerData);
 
   void (*mfp_onNewPublisherCallback)(void *arg) = nullptr;
