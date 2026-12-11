@@ -42,9 +42,10 @@ struct WriterProxy {
   bool heartbeatSolicitationOutstanding = false;
   bool heartbeatSolicitationConfirmed = false;
   LocatorIPv4 remoteLocator{};
-  // Liveliness kind the remote Writer offers (TopicData::livelinessKind) and
-  // its lease as seen by this Reader.
+  // Liveliness kind and lease the remote Writer offers (TopicData), and its
+  // liveliness as seen by this Reader. offeredLeaseMs 0 means infinite.
   uint32_t livelinessKind = 0;
+  uint32_t offeredLeaseMs = 0;
   WriterLivelinessState liveliness{};
 
   WriterProxy() = default;
@@ -55,9 +56,10 @@ struct WriterProxy {
         remoteLocator(loc) {}
 
   WriterProxy(const Guid_t &guid, const LocatorIPv4 &loc,
-              uint32_t offeredLivelinessKind)
+              uint32_t offeredLivelinessKind, uint32_t offeredLivelinessLeaseMs = 0)
       : WriterProxy(guid, loc) {
     livelinessKind = offeredLivelinessKind;
+    offeredLeaseMs = offeredLivelinessLeaseMs;
   }
 
   // For now, we don't store any packets, so we just request all starting from

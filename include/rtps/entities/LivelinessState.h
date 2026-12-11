@@ -58,6 +58,30 @@ struct WriterLivelinessState {
   }
 };
 
+// Lease a Reader applies to one matched Writer: the Writer's offered lease,
+// which matching guarantees is no longer than the requested one, so a lost
+// Writer is reported when its own lease runs out. 0 (infinite) when the
+// Reader does not monitor liveliness.
+inline uint32_t writerLeaseMs(uint32_t requestedLeaseMs,
+                              uint32_t offeredLeaseMs) {
+  if (requestedLeaseMs == 0) {
+    return 0;
+  }
+  if (offeredLeaseMs == 0 || offeredLeaseMs > requestedLeaseMs) {
+    return requestedLeaseMs;
+  }
+  return offeredLeaseMs;
+}
+
+// DATA asserts the liveliness of its Writer whatever the kind. A HEARTBEAT
+// asserts an AUTOMATIC Writer, and any Writer when it carries the liveliness
+// flag (a manual assertion, DDSI-RTPS 8.3.7.5). A plain HEARTBEAT of a
+// MANUAL_BY_* Writer is not an assertion.
+inline bool heartbeatAssertsWriter(bool livelinessFlag,
+                                   uint32_t offeredLivelinessKind) {
+  return livelinessFlag || offeredLivelinessKind == 0; // AUTOMATIC
+}
+
 // A local Writer with a finite lease asserts itself on the wire at half the
 // lease, so one lost assertion does not expire the remote Reader's lease.
 inline uint32_t livelinessAssertionPeriodMs(uint32_t leaseMs) {

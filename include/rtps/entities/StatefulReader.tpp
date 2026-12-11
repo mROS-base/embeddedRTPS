@@ -367,8 +367,13 @@ bool StatefulReaderT<NetworkDriver>::onNewHeartbeat(
     writer->hasHeartbeatCount = true;
     recordHeartbeatHigh(writer->highestObservedSN, msg.firstSN, msg.lastSN);
 
-    // A HEARTBEAT asserts the liveliness of this Writer only.
-    writer->liveliness.assertAt(rtps::getCurrentTimeMs());
+    // A HEARTBEAT asserts the liveliness of this Writer only, and only when
+    // it is an assertion for the Writer's liveliness kind.
+    if (heartbeatAssertsWriter(
+            (msg.header.flags & FLAG_HB_LIVELINESS) != 0,
+            writer->livelinessKind)) {
+      writer->liveliness.assertAt(rtps::getCurrentTimeMs());
+    }
 
     info.destAddr = writer->remoteLocator.getIp4Address();
     info.destPort = writer->remoteLocator.port;
@@ -537,7 +542,8 @@ bool StatefulReaderT<NetworkDriver>::isWriterAlive() const {
   const uint32_t nowMs = rtps::getCurrentTimeMs();
   // MemoryPool has no const iterator; the loop only reads.
   for (const auto &proxy : const_cast<decltype(m_proxies) &>(m_proxies)) {
-    if (proxy.liveliness.isAlive(m_livelinessLeaseMs, nowMs)) {
+    if (proxy.liveliness.isAlive(
+            writerLeaseMs(m_livelinessLeaseMs, proxy.offeredLeaseMs), nowMs)) {
       return true;
     }
   }
@@ -579,8 +585,8 @@ void StatefulReaderT<NetworkDriver>::checkLiveliness() {
     }
     const uint32_t nowMs = rtps::getCurrentTimeMs();
     for (auto &proxy : m_proxies) {
-      const auto transition =
-          proxy.liveliness.update(m_livelinessLeaseMs, nowMs);
+      const auto transition = proxy.liveliness.update(
+          writerLeaseMs(m_livelinessLeaseMs, proxy.offeredLeaseMs), nowMs);
       if (transition == LivelinessTransition::LOST) {
         ++lost;
       } else if (transition == LivelinessTransition::RECOVERED) {

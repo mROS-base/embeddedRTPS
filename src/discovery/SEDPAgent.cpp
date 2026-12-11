@@ -27,6 +27,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/discovery/QoSCompatibility.h"
 #include "rtps/discovery/TopicData.h"
 #include "rtps/entities/Participant.h"
+#include "rtps/entities/QosTime.h"
 #include "rtps/entities/Reader.h"
 #include "rtps/entities/Writer.h"
 #include "rtps/messages/MessageTypes.h"
@@ -222,7 +223,9 @@ void SEDPAgent::onNewPublisher(const TopicData &writerData) {
     }
     if (!reader.addNewMatchedWriter(
             WriterProxy{writerData.endpointGuid, writerData.unicastLocator,
-                        writerData.livelinessKind})) {
+                        writerData.livelinessKind,
+                        qosDurationToMs(writerData.livelinessSec,
+                                        writerData.livelinessFraction)})) {
       SEDP_LOG("WriterProxy did not admit publisher (capacity) [%s]\n",
                writerData.topicName);
       return;
@@ -340,7 +343,9 @@ void SEDPAgent::tryMatchUnmatchedEndpointsLocked() {
       }
       const bool matched = reader.addNewMatchedWriter(
           WriterProxy{proxy.endpointGuid, proxy.unicastLocator,
-                      proxy.livelinessKind});
+                      proxy.livelinessKind,
+                      qosDurationToMs(proxy.livelinessSec,
+                                      proxy.livelinessFraction)});
       if (!matched) {
         return;
       }
