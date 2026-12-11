@@ -173,9 +173,16 @@ bool SEDPAgent::removeDisposedEndpoint(const ReaderCacheChange &change,
   if (change.kind == ChangeKind_t::ALIVE) {
     return false;
   }
+  const uint8_t *key = change.keyHash;
+  std::array<uint8_t, 16> serializedKey{};
+  if (key == nullptr &&
+      endpointGuidFromSerializedKey(change.getData(), change.getDataSize(),
+                                    serializedKey)) {
+    key = serializedKey.data();
+  }
   Guid_t endpointGuid{};
-  if (!disposedEndpointGuid(change.kind, change.keyHash,
-                            change.writerGuid.prefix, endpointGuid)) {
+  if (!disposedEndpointGuid(change.kind, key, change.writerGuid.prefix,
+                            endpointGuid)) {
     return true;
   }
   auto isElementToRemove = [&](const TopicDataCompressed &topicData) {
