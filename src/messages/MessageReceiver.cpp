@@ -210,6 +210,9 @@ bool MessageReceiver::processDataSubmessage(
   if (isBuiltinEntity(dataSubmsg.writerId)) {
     // Built-in endpoints (SEDP, ParticipantMessage) may send inline QoS, and
     // announce a disposed or unregistered instance by its key hash alone.
+    // Changes that are not ALIVE are delivered even without a key hash: the
+    // readers ignore what they cannot use, and a reliable reader must still
+    // consume the sequence number or it would request it forever.
     if (!parseDataSubmessageBody(
             msgInfo.getPointerToCurrentPos() + SubmessageHeader::getRawSize(),
             submsgHeader.octetsToNextHeader, submsgHeader.flags, body)) {
@@ -217,9 +220,6 @@ bool MessageReceiver::processDataSubmessage(
     }
     kind = body.changeKind();
     if (kind == ChangeKind_t::ALIVE && body.payloadSize < 4) {
-      return false;
-    }
-    if (kind != ChangeKind_t::ALIVE && !body.hasKeyHash) {
       return false;
     }
     serializedData = body.payload;

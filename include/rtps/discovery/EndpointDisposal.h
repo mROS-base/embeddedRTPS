@@ -11,11 +11,13 @@ namespace rtps {
 // disposed or unregistered SEDP change whose key hash is the endpoint GUID
 // (DDSI-RTPS 9.6.3.3). Returns that GUID in endpointGuid. Changes that are
 // still alive, carry no key hash, or name an endpoint of another participant
-// are not disposals.
+// are not disposals; neither is a key-only change without a status (INVALID).
 inline bool disposedEndpointGuid(ChangeKind_t kind, const uint8_t *keyHash,
                                  const GuidPrefix_t &sourcePrefix,
                                  Guid_t &endpointGuid) {
-  if (kind == ChangeKind_t::ALIVE || keyHash == nullptr) {
+  if ((kind != ChangeKind_t::NOT_ALIVE_DISPOSED &&
+       kind != ChangeKind_t::NOT_ALIVE_UNREGISTERED) ||
+      keyHash == nullptr) {
     return false;
   }
   Guid_t guid{};

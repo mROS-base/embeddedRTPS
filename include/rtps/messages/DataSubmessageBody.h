@@ -28,6 +28,8 @@ struct DataSubmessageBody {
   bool hasKeyHash = false;
   std::array<uint8_t, KEY_HASH_SIZE> keyHash{};
   uint32_t statusInfo = 0;
+  // K flag without D flag: the payload is the serialized key, not a sample.
+  bool keyOnly = false;
 
   ChangeKind_t changeKind() const {
     if ((statusInfo & STATUS_INFO_DISPOSED) != 0) {
@@ -35,6 +37,12 @@ struct DataSubmessageBody {
     }
     if ((statusInfo & STATUS_INFO_UNREGISTERED) != 0) {
       return ChangeKind_t::NOT_ALIVE_UNREGISTERED;
+    }
+    // A key without a sample and without a status change carries nothing to
+    // apply. It is still delivered, so a reliable reader consumes its
+    // sequence number.
+    if (keyOnly) {
+      return ChangeKind_t::INVALID;
     }
     return ChangeKind_t::ALIVE;
   }
@@ -91,6 +99,7 @@ inline bool parseDataSubmessageBody(const uint8_t *body, size_t bodySize,
       offset += length;
     }
   }
+  out.keyOnly = (flags & DATA_FLAG_KEY) != 0 && (flags & FLAG_DATA_PAYLOAD) == 0;
   if ((flags & (FLAG_DATA_PAYLOAD | DATA_FLAG_KEY)) != 0) {
     out.payload = body + offset;
     out.payloadSize = bodySize - offset;
