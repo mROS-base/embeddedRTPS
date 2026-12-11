@@ -85,17 +85,25 @@ bool ThreadPool::startThreads() {
   m_running = true;
   bool allStarted = true;
   for (auto &thread : m_writers) {
+    m_liveWorkers.fetch_add(1);
     thread = sys_thread_new("WriterThread", writerThreadFunction, this,
                             Config::THREAD_POOL_WRITER_STACKSIZE,
                             Config::THREAD_POOL_WRITER_PRIO);
-    allStarted = allStarted && threadCreated(thread);
+    if (!threadCreated(thread)) {
+      m_liveWorkers.fetch_sub(1);
+      allStarted = false;
+    }
   }
 
   for (auto &thread : m_readers) {
+    m_liveWorkers.fetch_add(1);
     thread = sys_thread_new("ReaderThread", readerThreadFunction, this,
                             Config::THREAD_POOL_READER_STACKSIZE,
                             Config::THREAD_POOL_READER_PRIO);
-    allStarted = allStarted && threadCreated(thread);
+    if (!threadCreated(thread)) {
+      m_liveWorkers.fetch_sub(1);
+      allStarted = false;
+    }
   }
   if (!allStarted) {
     // Wake and end the workers that did start; the caller sees the failure.
@@ -117,9 +125,14 @@ void ThreadPool::stopThreads() {
     sys_sem_signal(&m_readerNotificationSem);
     sys_msleep(10);
   }
-  // TODO make sure they have finished. Seems to be sufficient for tests.
-  // Not sufficient if threads shall actually be stopped during runtime.
-  sys_msleep(10);
+  // Wait until every started worker has left its loop, so a later
+  // startThreads() cannot leave extra workers running. A worker that was busy
+  // when the signals above were sent may be waiting again: keep waking them.
+  while (m_liveWorkers.load() != 0) {
+    sys_sem_signal(&m_writerNotificationSem);
+    sys_sem_signal(&m_readerNotificationSem);
+    sys_msleep(10);
+  }
 }
 
 void ThreadPool::clearQueues() {
@@ -131,6 +144,7 @@ void ThreadPool::clearQueues() {
     }
   }
   m_queueIncoming.clear();
+  m_incomingDepth.store(0);
 }
 
 bool ThreadPool::addWorkload(Writer *workload) {
@@ -160,6 +174,11 @@ bool ThreadPool::addRetryWorkload(Writer *workload) {
 bool ThreadPool::addNewPacket(PacketInfo &&packet) {
   bool res = m_queueIncoming.moveElementIntoBuffer(std::move(packet));
   if (res) {
+    const uint32_t depth = m_incomingDepth.fetch_add(1) + 1;
+    uint32_t max = m_rxStats.queueDepthMax.load(std::memory_order_relaxed);
+    while (depth > max && !m_rxStats.queueDepthMax.compare_exchange_weak(
+                              max, depth, std::memory_order_relaxed)) {
+    }
     sys_sem_signal(&m_readerNotificationSem);
   }
   return res;
@@ -176,6 +195,7 @@ void ThreadPool::writerThreadFunction(void *arg) {
   }
 
   pool->doWriterWork();
+  pool->m_liveWorkers.fetch_sub(1);
   exitCurrentThread();
 }
 
@@ -255,6 +275,7 @@ void ThreadPool::readerThreadFunction(void *arg) {
     return;
   }
   pool->doReaderWork();
+  pool->m_liveWorkers.fetch_sub(1);
   exitCurrentThread();
 }
 
@@ -270,6 +291,7 @@ void ThreadPool::doReaderWork() {
       THREAD_POOL_LOG("ReaderThread woke up");
       continue;
     }
+    m_incomingDepth.fetch_sub(1);
 
     THREAD_POOL_LOG("ReaderThread processing packet from port %d", packet.srcPort);
     m_receiveJumppad(m_callee, const_cast<const PacketInfo &>(packet));
