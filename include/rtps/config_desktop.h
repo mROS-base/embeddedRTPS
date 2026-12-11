@@ -44,9 +44,11 @@ const uint8_t NUM_STATELESS_WRITERS =
 const uint8_t NUM_STATELESS_READERS =
     MAX_NUM_PARTICIPANTS + 1; // Required + Additional
 const uint8_t NUM_STATEFUL_READERS =
-    6; // 3 built-in per participant (SEDP x2, ParticipantMessage) + user
+    6; // 3 built-in (SEDP x2, ParticipantMessage) x MAX_NUM_PARTICIPANTS;
+       // raise it to leave room for reliable user endpoints
 const uint8_t NUM_STATEFUL_WRITERS =
-    6; // 3 built-in per participant (SEDP x2, ParticipantMessage) + user
+    6; // 3 built-in (SEDP x2, ParticipantMessage) x MAX_NUM_PARTICIPANTS;
+       // raise it to leave room for reliable user endpoints
 const uint8_t NUM_WRITERS_PER_PARTICIPANT = 5;
 const uint8_t NUM_READERS_PER_PARTICIPANT = 5;
 const uint8_t NUM_WRITER_PROXIES_PER_READER = 3;

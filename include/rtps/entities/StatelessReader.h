@@ -33,7 +33,7 @@ namespace rtps {
 class StatelessReader final : public Reader {
 public:
   void init(const TopicData &attributes);
-  // Undo a successful init(): stop the background task and free the mutexes.
+  // Undo a successful init(): free the mutex. Readers have no task.
   // Only for an endpoint that was never handed out (see Domain).
   void releaseResources();
   void newChange(const ReaderCacheChange &cacheChange) override;

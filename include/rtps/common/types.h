@@ -40,7 +40,9 @@ typedef uint16_t Ip4Port_t;
 typedef uint16_t DataSize_t;
 typedef uint32_t FragDataSize_t;
 // Receive side: bound for incoming DATA_FRAG reassembly. Every Reader keeps a
-// buffer of this size, so it stays small.
+// buffer of this size, so it stays small. A fragmented sample larger than
+// this is dropped on receive (it is never partly delivered); unfragmented
+// DATA is not affected.
 inline constexpr FragDataSize_t MAX_FRAGMENTED_SAMPLE_SIZE = 4096;
 inline constexpr uint32_t MAX_FRAGMENTS_PER_SAMPLE = 128;
 // Send side: outgoing DATA_FRAG is streamed from the serializer callback and
