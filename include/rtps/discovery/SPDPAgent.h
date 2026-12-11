@@ -55,7 +55,8 @@ class SPDPAgent {
 public:
   ~SPDPAgent();
   void init(Participant &participant, BuiltInEndpoints &endpoints);
-  void start();
+  // False if the announcement task could not be created.
+  bool start();
   void stop();
 
 private:

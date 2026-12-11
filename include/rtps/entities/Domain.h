@@ -144,7 +144,7 @@ private:
 
   void receiveCallback(const PacketInfo &packet);
   GuidPrefix_t generateGuidPrefix(ParticipantId_t id) const;
-  void createBuiltinWritersAndReaders(Participant &part);
+  bool createBuiltinWritersAndReaders(Participant &part);
   void registerPort(const Participant &part);
   void registerMulticastPort(FullLengthLocator mcastLocator);
   static void receiveJumppad(void *callee, const PacketInfo &packet);

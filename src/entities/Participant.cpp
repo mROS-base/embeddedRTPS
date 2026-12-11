@@ -391,8 +391,10 @@ bool Participant::removeRemoteParticipant(const GuidPrefix_t &prefix,
   // The SEDP lock is held for the whole removal, so no announcement can
   // install a proxy of this participant between the check and the cleanup.
   // The expiry path also holds the SPDP lock (see SPDPAgent::runBroadcast),
-  // so the lease cannot be refreshed and the participant cannot be
-  // rediscovered meanwhile.
+  // so the participant cannot be rediscovered meanwhile. Its lease can still
+  // be refreshed by a HEARTBEAT or a ParticipantMessage, which take only
+  // m_mutex: takeRemoteParticipant() therefore rechecks the lease under
+  // m_mutex before removing.
   return m_sedpAgent.runExclusive([&]() {
     if (!takeRemoteParticipant(prefix, onlyIfExpired)) {
       return false;
@@ -552,6 +554,11 @@ bool Participant::checkAndResetHeartbeats() {
 rtps::SPDPAgent &Participant::getSPDPAgent() { return m_spdpAgent; }
 
 void Participant::addBuiltInEndpoints(BuiltInEndpoints &endpoints) {
+  // SPDP, SEDP publications, SEDP subscriptions and ParticipantMessage: with
+  // room for these four of each kind the registrations below cannot fail.
+  static_assert(Config::NUM_WRITERS_PER_PARTICIPANT >= 4 &&
+                    Config::NUM_READERS_PER_PARTICIPANT >= 4,
+                "a participant needs room for its built-in endpoints");
   m_hasBuilInEndpoints = true;
   m_spdpAgent.init(*this, endpoints);
   m_sedpAgent.init(*this, endpoints);

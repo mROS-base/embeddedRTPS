@@ -76,9 +76,9 @@ void SPDPAgent::init(Participant &participant, BuiltInEndpoints &endpoints) {
   initialized = true;
 }
 
-void SPDPAgent::start() {
+bool SPDPAgent::start() {
   if (m_running) {
-    return;
+    return true;
   }
   m_running = true;
   if (!threadCreated(sys_thread_new("SPDPThread", runBroadcast, this,
@@ -86,7 +86,9 @@ void SPDPAgent::start() {
                                     Config::SPDP_WRITER_PRIO))) {
     printf("[SPDP] failed to start the SPDP thread\n");
     m_running = false;
+    return false;
   }
+  return true;
 }
 
 void SPDPAgent::stop() { m_running = false; }

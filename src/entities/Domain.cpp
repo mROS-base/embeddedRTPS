@@ -60,6 +60,15 @@ template <class Endpoint> void discardEndpoint(Endpoint &endpoint) {
   endpoint.~Endpoint();
   new (&endpoint) Endpoint();
 }
+
+// Discard the endpoints in [first, count) and shrink count back to first.
+template <class Pool, class Count>
+void discardEndpoints(Pool &pool, Count first, Count &count) {
+  while (count > first) {
+    --count;
+    discardEndpoint(pool[count]);
+  }
+}
 } // namespace
 
 Domain::Domain()
@@ -79,8 +88,14 @@ bool Domain::completeInit() {
     DOMAIN_LOG("Failed starting threads\n");
   }
 
+  // Without its SPDP task a participant is never discovered, so a failed
+  // start fails the initialization.
+  bool spdpStarted = true;
   for (auto i = 0; i < m_nextParticipantId; i++) {
-    m_participants[i].getSPDPAgent().start();
+    if (!m_participants[i].getSPDPAgent().start()) {
+      DOMAIN_LOG("Failed starting SPDP\n");
+      spdpStarted = false;
+    }
   }
   bool monitorStarted = true;
   if (m_initComplete && !m_qosMonitorRunning.exchange(true)) {
@@ -96,7 +111,7 @@ bool Domain::completeInit() {
       monitorStarted = false;
     }
   }
-  return m_initComplete && monitorStarted;
+  return m_initComplete && spdpStarted && monitorStarted;
 }
 
 void Domain::stop() {
@@ -266,12 +281,33 @@ rtps::Participant *Domain::createParticipant() {
   auto &entry = m_participants[nextSlot];
   entry.reuse(generateGuidPrefix(m_nextParticipantId), m_nextParticipantId);
   registerPort(entry);
-  createBuiltinWritersAndReaders(entry);
+  if (!createBuiltinWritersAndReaders(entry)) {
+    DOMAIN_LOG("Domain: failed to create the built-in endpoints\n");
+    return nullptr;
+  }
   ++m_nextParticipantId;
   return &entry;
 }
 
-void Domain::createBuiltinWritersAndReaders(Participant &part) {
+bool Domain::createBuiltinWritersAndReaders(Participant &part) {
+  const auto firstStatelessWriter = m_numStatelessWriters;
+  const auto firstStatelessReader = m_numStatelessReaders;
+  const auto firstStatefulWriter = m_numStatefulWriters;
+  const auto firstStatefulReader = m_numStatefulReaders;
+  // A task or mutex could not be created. Release what was created and give
+  // the slots back, so no thread or monitor ever uses a half-built endpoint.
+  auto rollback = [&]() {
+    discardEndpoints(m_statelessWriters, firstStatelessWriter,
+                     m_numStatelessWriters);
+    discardEndpoints(m_statelessReaders, firstStatelessReader,
+                     m_numStatelessReaders);
+    discardEndpoints(m_statefulWriters, firstStatefulWriter,
+                     m_numStatefulWriters);
+    discardEndpoints(m_statefulReaders, firstStatefulReader,
+                     m_numStatefulReaders);
+    return false;
+  };
+
   // SPDP
   StatelessWriter &spdpWriter = m_statelessWriters[m_numStatelessWriters++];
   StatelessReader &spdpReader = m_statelessReaders[m_numStatelessReaders++];
@@ -288,6 +324,9 @@ void Domain::createBuiltinWritersAndReaders(Participant &part) {
 
   spdpWriter.init(spdpWriterAttributes, TopicKind_t::WITH_KEY, &m_threadPool,
                   m_transport);
+  if (!spdpWriter.isInitialized()) {
+    return rollback();
+  }
   spdpWriter.addNewMatchedReader(
       ReaderProxy{{part.m_guidPrefix, ENTITYID_SPDP_BUILTIN_PARTICIPANT_READER},
                   getBuiltInMulticastLocator()});
@@ -344,6 +383,14 @@ void Domain::createBuiltinWritersAndReaders(Participant &part) {
       ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_WRITER;
   participantMessageWriter.init(sedpAttributes, TopicKind_t::WITH_KEY,
                                 &m_threadPool, m_transport);
+  if (!spdpReader.isInitialized() ||
+      !sedpPubReader.isInitialized() || !sedpSubReader.isInitialized() ||
+      !sedpPubWriter.isInitialized() || !sedpSubWriter.isInitialized() ||
+      !participantMessageReader.isInitialized() ||
+      !participantMessageWriter.isInitialized()) {
+    return rollback();
+  }
+
   // One instance per participant and kind, and only AUTOMATIC is sent: the
   // latest assertion supersedes the earlier ones.
   participantMessageWriter.setKeepAll(false);
@@ -362,6 +409,7 @@ void Domain::createBuiltinWritersAndReaders(Participant &part) {
 
   part.addBuiltInEndpoints(endpoints);
   publishMonitoredEndpoints();
+  return true;
 }
 
 void Domain::registerPort(const Participant &part) {
