@@ -78,8 +78,8 @@ void StatefulReaderT<NetworkDriver>::releaseResources() {
 template <class NetworkDriver>
 void StatefulReaderT<NetworkDriver>::newChange(
     const ReaderCacheChange &cacheChange) {
-  // Disposed or unregistered changes carry no payload; only built-in Readers
-  // (SEDP) take them.
+  // Disposed or unregistered changes carry no sample (at most a serialized
+  // key); only built-in Readers (SEDP) take them.
   const bool alive = cacheChange.kind == ChangeKind_t::ALIVE;
   if ((!alive && isUserReader()) ||
       (alive && !readerPayloadSupported(cacheChange.getData(),

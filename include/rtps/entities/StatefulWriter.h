@@ -69,7 +69,7 @@ public:
     Lock lock{m_mutex};
     m_livelinessLeaseMs = ms;
   }
-  void setResourceLimits(uint32_t maxSamples, uint32_t maxBytes) {
+  void setResourceLimits(uint32_t maxSamples, uint32_t maxBytes) override {
     Lock lock{m_mutex};
     m_maxSamples = maxSamples;
     m_maxBytes = maxBytes;
@@ -164,10 +164,6 @@ public:
     Lock lock{m_mutex};
     return m_ackNackDeferredResponseCount;
   }
-  bool isAlive() const {
-    Lock lock{m_mutex};
-    return m_isAlive;
-  }
   // Liveliness: assert that this writer is alive, on the wire as well.
   void assertLiveliness() override;
   void sendHeartbeatAfterNextData() override {
@@ -206,6 +202,8 @@ public:
                     const GuidPrefix_t &sourceGuidPrefix) override;
 
 private:
+  // Wait between checks for the heartbeat task to end.
+  static constexpr uint32_t THREAD_EXIT_POLL_MS = 10;
   mutable sys_mutex_t m_mutex;
   // Reader snapshots are copied under m_mutex and used after it is released.
   // They live in the Writer, not on the calling task's stack: a snapshot of
@@ -251,7 +249,6 @@ private:
   uint32_t m_lifespanMs = 0;
   uint32_t m_lifespanDropCount = 0;
   uint32_t m_livelinessLeaseMs = 0;
-  bool m_isAlive = true;
   bool m_hasAssertedLivelinessOnWire = false;
   uint32_t m_lastLivelinessOnWireMs = 0;
   void sendLivelinessHeartbeat();

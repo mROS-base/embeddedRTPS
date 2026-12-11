@@ -125,7 +125,7 @@ public:
   void setAllChangesToUnsent() override;
   void onNewAckNack(const SubmessageAckNack &msg,
                     const GuidPrefix_t &sourceGuidPrefix) override;
-  void sendRawPacket(PacketInfo &info);
+  void sendRawPacket(PacketInfo &info) override;
 
 private:
   mutable sys_mutex_t m_mutex;

@@ -133,7 +133,7 @@ private:
 
   // Smallest finite liveliness lease of any local Writer (0: none). The
   // participant asserts AUTOMATIC liveliness through the built-in
-  // participant-message endpoint at half this lease, so idle Writers stay
+  // participant-message endpoint four times per lease, so idle Writers stay
   // alive at remote Readers. The other fields are used by the monitor only.
   std::atomic<uint32_t> m_minWriterLivelinessLeaseMs{0};
   bool m_hasAssertedParticipantLiveliness = false;

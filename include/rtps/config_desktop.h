@@ -96,12 +96,6 @@ constexpr int OVERALL_HEAP_SIZE =
     MAX_NUM_PARTICIPANTS * SPDP_WRITER_STACKSIZE +
     NUM_STATEFUL_WRITERS * HEARTBEAT_STACKSIZE;
 
-// QoS defaults (0 = disabled/infinite)
-const uint16_t DEADLINE_DEFAULT_MS = 0;
-const uint16_t LIFESPAN_DEFAULT_MS = 0;
-const uint32_t RESOURCE_LIMIT_MAX_SAMPLES = 0;
-const uint32_t RESOURCE_LIMIT_MAX_BYTES = 0;
-
 // Settings required by the QoS extension. The values keep the previous
 // behaviour of this profile: history capacity unchanged, no speculative
 // routing of unmatched DATA, one retry slot per local Writer.

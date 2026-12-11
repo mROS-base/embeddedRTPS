@@ -35,6 +35,10 @@ class DataFragmentReassembler {
   static_assert(SlotCount > 0, "at least one reassembly slot is required");
   static_assert(MaxFragments > 0, "at least one fragment is required");
 
+  // A submessage is padded to a multiple of 4 bytes, so the last fragment of
+  // a DATA_FRAG may carry up to 3 bytes beyond the sample.
+  static constexpr size_t MAX_SUBMESSAGE_PADDING = 3U;
+
 public:
   // Fragments addressed to no particular Reader (readerId ENTITYID_UNKNOWN).
   FragmentReassemblyResult addFragment(
@@ -85,7 +89,7 @@ public:
           remaining < fragmentSize ? remaining : fragmentSize;
     }
     if (payloadSize < expectedPayloadSize ||
-        payloadSize > expectedPayloadSize + 3U) {
+        payloadSize > expectedPayloadSize + MAX_SUBMESSAGE_PADDING) {
       return FragmentReassemblyResult::REJECTED;
     }
 

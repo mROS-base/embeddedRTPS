@@ -415,8 +415,8 @@ bool Participant::takeRemoteParticipant(const GuidPrefix_t &prefix,
   };
   Lock lock{m_mutex};
   if (onlyIfExpired) {
-    // Recheck under the lock: SPDP may have refreshed the lease after the
-    // expiry scan.
+    // Recheck under the lock: a HEARTBEAT or ParticipantMessage may have
+    // refreshed the lease after the expiry scan.
     for (auto &remote : m_remoteParticipants) {
       if (remote.m_guid.prefix == prefix && remote.isAlive()) {
         return false;

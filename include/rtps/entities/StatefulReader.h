@@ -120,8 +120,8 @@ public:
     return m_controlSendFailureCount;
   }
   void checkReliabilityRepair() override;
-  // Periodic check: call from app thread to detect deadline misses
-  bool checkDeadlineMissed();
+  // Called by the QoS monitor: counts and reports missed deadlines.
+  bool checkDeadlineMissed() override;
 
   // Liveliness state machine: detect lost/recovered transitions
   void checkLiveliness() override;

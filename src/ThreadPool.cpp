@@ -326,10 +326,11 @@ void ThreadPool::printRxStats() const {
   float dropRate = total > 0 ? (100.0f * stats.packetsDropped / total) : 0.0f;
 
   printf("\n[ThreadPool RxStats]\n");
-  printf("  Packets Received: %u\n", stats.packetsReceived);
-  printf("  Packets Dropped:  %u (%.2f%%)\n", stats.packetsDropped, dropRate);
-  printf("  Chained pbufs:    %u\n", stats.chainedPbufs);
-  printf("  Queue Depth Max:  %u\n", stats.queueDepthMax);
+  printf("  Packets Received: %lu\n", (unsigned long)stats.packetsReceived);
+  printf("  Packets Dropped:  %lu (%.2f%%)\n", (unsigned long)stats.packetsDropped,
+         (double)dropRate);
+  printf("  Chained pbufs:    %lu\n", (unsigned long)stats.chainedPbufs);
+  printf("  Queue Depth Max:  %lu\n", (unsigned long)stats.queueDepthMax);
   printf("\n");
 }
 

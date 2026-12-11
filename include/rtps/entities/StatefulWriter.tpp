@@ -49,10 +49,8 @@ template <class NetworkDriver>
 StatefulWriterT<NetworkDriver>::~StatefulWriterT() {
   m_running.store(false, std::memory_order_release);
   while (m_thread_running.load(std::memory_order_acquire)) {
-    sys_msleep(10); // lwIP has no portable thread join API.
-    //  increased because Segfault in Tests if(sys_mutex_valid(&m_mutex)){
-    //    sys_mutex_free(&m_mutex);
-    //  }
+    // lwIP has no portable thread join API: poll until the task has ended.
+    sys_msleep(THREAD_EXIT_POLL_MS);
   }
 }
 
@@ -135,7 +133,8 @@ void StatefulWriterT<NetworkDriver>::releaseResources() {
   }
   m_running.store(false, std::memory_order_release);
   while (m_thread_running.load(std::memory_order_acquire)) {
-    sys_msleep(10); // lwIP has no portable thread join API.
+    // lwIP has no portable thread join API: poll until the task has ended.
+    sys_msleep(THREAD_EXIT_POLL_MS);
   }
   sys_mutex_free(&m_heartbeatSnapshotMutex);
   sys_mutex_free(&m_progressSnapshotMutex);
@@ -1228,7 +1227,6 @@ template <class NetworkDriver>
 void StatefulWriterT<NetworkDriver>::assertLiveliness() {
   {
     Lock lock{m_mutex};
-    m_isAlive = true;
     m_lastPublishTimeMs = rtps::getCurrentTimeMs();
     m_hasAssertedLivelinessOnWire = true;
     m_lastLivelinessOnWireMs = m_lastPublishTimeMs;
