@@ -52,6 +52,9 @@ public:
   ~StatefulWriterT() override;
   bool init(TopicData attributes, TopicKind_t topicKind, ThreadPool *threadPool,
             NetworkDriver &driver, bool enfUnicast = false);
+  // Undo a successful init(): stop the background task and free the mutexes.
+  // Only for an endpoint that was never handed out (see Domain).
+  void releaseResources();
 
   // QoS configuration
   void setDeadlineMs(uint32_t ms) override {

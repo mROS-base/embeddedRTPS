@@ -48,6 +48,9 @@ public:
   ~StatelessWriterT() override;
   bool init(TopicData attributes, TopicKind_t topicKind, ThreadPool *threadPool,
             NetworkDriver &driver, bool enfUnicast = false);
+  // Undo a successful init(): stop the background task and free the mutexes.
+  // Only for an endpoint that was never handed out (see Domain).
+  void releaseResources();
 
   void setResourceLimits(uint32_t maxSamples, uint32_t maxBytes) override {
     Lock lock{m_mutex};

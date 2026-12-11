@@ -30,6 +30,8 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/messages/ParticipantMessage.h"
 #include "rtps/utils/Log.h"
 #include "rtps/utils/ThreadUtils.h"
+
+#include <new>
 #include "rtps/utils/udpUtils.h"
 #ifdef ESP_PLATFORM
 #include "esp_random.h"
@@ -47,6 +49,18 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #endif
 
 using rtps::Domain;
+
+namespace {
+// An endpoint was initialized but could not be added to its participant (for
+// example because its SEDP announcement failed). Release what init() took
+// and return the slot to its never-used state, so the next creation can
+// initialize it again without leaking a task or mutexes.
+template <class Endpoint> void discardEndpoint(Endpoint &endpoint) {
+  endpoint.releaseResources();
+  endpoint.~Endpoint();
+  new (&endpoint) Endpoint();
+}
+} // namespace
 
 Domain::Domain()
     : m_threadPool(receiveJumppad, this),
@@ -564,6 +578,7 @@ rtps::Writer *Domain::createWriter(Participant &part, const char *topicName,
     writer.setHistoryDepth(
         historyKind == HISTORY_KIND_KEEP_LAST ? effectiveHistoryDepth : 0);
     if (!part.addWriter(&writer)) {
+      discardEndpoint(writer);
       return nullptr;
     }
     ++m_numStatefulWriters;
@@ -582,6 +597,7 @@ rtps::Writer *Domain::createWriter(Participant &part, const char *topicName,
     writer.setHistoryDepth(
         historyKind == HISTORY_KIND_KEEP_LAST ? effectiveHistoryDepth : 0);
     if (!part.addWriter(&writer)) {
+      discardEndpoint(writer);
       return nullptr;
     }
     ++m_numStatelessWriters;
@@ -698,6 +714,7 @@ rtps::Reader *Domain::createReader(Participant &part, const char *topicName,
     }
 
     if (!part.addReader(&reader)) {
+      discardEndpoint(reader);
       return nullptr;
     }
     ++m_numStatefulReaders;
@@ -722,6 +739,7 @@ rtps::Reader *Domain::createReader(Participant &part, const char *topicName,
     }
 
     if (!part.addReader(&reader)) {
+      discardEndpoint(reader);
       return nullptr;
     }
     ++m_numStatelessReaders;

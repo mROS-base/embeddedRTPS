@@ -33,6 +33,9 @@ namespace rtps {
 class StatelessReader final : public Reader {
 public:
   void init(const TopicData &attributes);
+  // Undo a successful init(): stop the background task and free the mutexes.
+  // Only for an endpoint that was never handed out (see Domain).
+  void releaseResources();
   void newChange(const ReaderCacheChange &cacheChange) override;
   void registerCallback(ddsReaderCallback_fp cb, void *callee) override;
   void registerPayloadValidator(

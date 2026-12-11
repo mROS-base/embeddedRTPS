@@ -69,6 +69,7 @@ bool StatelessWriterT<NetworkDriver>::init(TopicData attributes,
     return false;
   }
   if (sys_mutex_new(&m_progressSnapshotMutex) != ERR_OK) {
+    sys_mutex_free(&m_mutex);
     return false;
   }
 
@@ -81,6 +82,16 @@ bool StatelessWriterT<NetworkDriver>::init(TopicData attributes,
 
   m_is_initialized_ = true;
   return true;
+}
+
+template <class NetworkDriver>
+void StatelessWriterT<NetworkDriver>::releaseResources() {
+  if (!m_is_initialized_) {
+    return;
+  }
+  sys_mutex_free(&m_progressSnapshotMutex);
+  sys_mutex_free(&m_mutex);
+  m_is_initialized_ = false;
 }
 
 template <class NetworkDriver>

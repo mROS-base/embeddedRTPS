@@ -44,6 +44,9 @@ template <class NetworkDriver> class StatefulReaderT final : public Reader {
 public:
   ~StatefulReaderT() override;
   void init(const TopicData &attributes, NetworkDriver &driver);
+  // Undo a successful init(): stop the background task and free the mutexes.
+  // Only for an endpoint that was never handed out (see Domain).
+  void releaseResources();
   void newChange(const ReaderCacheChange &cacheChange) override;
   void registerCallback(ddsReaderCallback_fp cb, void *callee) override;
   void registerPayloadValidator(

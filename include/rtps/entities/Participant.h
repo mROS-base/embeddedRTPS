@@ -146,6 +146,15 @@ public:
   Reader *lookupReaderByWriterGuid(const Guid_t &writerGuid) const;
 
 private:
+  template <class Endpoint, class Array, class Count>
+  static bool registerEndpoint(Array &endpoints, Count &count,
+                               Endpoint *endpoint) {
+    if (count == endpoints.size()) {
+      return false;
+    }
+    endpoints[count++] = endpoint;
+    return true;
+  }
   bool removeRemoteParticipant(const GuidPrefix_t &prefix, bool onlyIfExpired);
   bool takeRemoteParticipant(const GuidPrefix_t &prefix, bool onlyIfExpired);
   friend class SizeInspector;

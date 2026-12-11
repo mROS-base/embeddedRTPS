@@ -49,6 +49,14 @@ void StatelessReader::init(const TopicData &attributes) {
   m_is_initialized_ = true;
 }
 
+void StatelessReader::releaseResources() {
+  if (!m_is_initialized_) {
+    return;
+  }
+  sys_mutex_free(&m_mutex);
+  m_is_initialized_ = false;
+}
+
 void StatelessReader::newChange(const ReaderCacheChange &cacheChange) {
   if (!readerPayloadSupported(
           cacheChange.getData(), cacheChange.getDataSize()) ||

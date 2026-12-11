@@ -39,8 +39,15 @@ class Reader;
 class SEDPAgent {
 public:
   void init(Participant &part, const BuiltInEndpoints &endpoints);
-  void addWriter(Writer &writer);
-  void addReader(Reader &reader);
+  // Announce a local endpoint and match it. False when the announcement could
+  // not be serialized or queued; then nothing is matched.
+  bool addWriter(Writer &writer);
+  bool addReader(Reader &reader);
+  // The steps of addWriter()/addReader(), for callers holding the SEDP lock
+  // (inside runExclusive()).
+  bool announceWriterLocked(const Writer &writer);
+  bool announceReaderLocked(const Reader &reader);
+  void tryMatchUnmatchedEndpointsLocked();
   void registerOnNewPublisherMatchedCallback(void (*callback)(void *arg),
                                              void *args);
   void registerOnNewSubscriberMatchedCallback(void (*callback)(void *arg),
@@ -66,7 +73,8 @@ protected: // For testing purposes
   void onNewSubscriber(const TopicData &writerData);
 
 private:
-  void tryMatchUnmatchedEndpointsLocked();
+  bool announceEndpointLocked(Writer *sedpWriter, const TopicData &attributes,
+                              const char *operation);
   Participant *m_part;
   sys_mutex_t m_mutex;
   uint8_t m_buffer[600]; // TODO check size, currently changed from 300 to 600

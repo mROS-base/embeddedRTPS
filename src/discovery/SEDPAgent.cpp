@@ -317,91 +317,76 @@ void SEDPAgent::tryMatchUnmatchedEndpointsLocked() {
   }
 }
 
-void SEDPAgent::addWriter(Writer &writer) {
-  if (m_endpoints.sedpPubWriter == nullptr) {
-    printf("[SEDP] addWriter: sedpPubWriter is nullptr!\n");
-    return;
-  }
-  EntityKind_t writerKind =
-      writer.m_attributes.endpointGuid.entityId.entityKind;
-  if (writerKind == EntityKind_t::BUILD_IN_WRITER_WITH_KEY ||
-      writerKind == EntityKind_t::BUILD_IN_WRITER_WITHOUT_KEY) {
-    return; // No need to announce builtin endpoints
-  }
-
-  printf("[SEDP] addWriter: topic=%s type=%s entity=0x%02x%02x%02x\n",
-         writer.m_attributes.topicName, writer.m_attributes.typeName,
-         writer.m_attributes.endpointGuid.entityId.entityKey[0],
-         writer.m_attributes.endpointGuid.entityId.entityKey[1],
-         writer.m_attributes.endpointGuid.entityId.entityKey[2]);
-
+bool SEDPAgent::addWriter(Writer &writer) {
   Lock lock{m_mutex};
-
-  // Check unmatched writers for this new reader
-  tryMatchUnmatchedEndpointsLocked();
-
-  ucdrBuffer microbuffer;
-  ucdr_init_buffer(&microbuffer, m_buffer,
-                   sizeof(m_buffer) / sizeof(m_buffer[0]));
-  const uint16_t zero_options = 0;
-
-  ucdr_serialize_array_uint8_t(&microbuffer,
-                               rtps::SMElement::SCHEME_PL_CDR_LE.data(),
-                               rtps::SMElement::SCHEME_PL_CDR_LE.size());
-  ucdr_serialize_uint16_t(&microbuffer, zero_options);
-  if (!writer.m_attributes.serializeIntoUcdrBuffer(microbuffer)) {
-    printf("[SEDP] addWriter: endpoint QoS serialization failed\n");
-    return;
+  if (!announceWriterLocked(writer)) {
+    return false;
   }
-  m_endpoints.sedpPubWriter->newChange(ChangeKind_t::ALIVE, m_buffer,
-                                       ucdr_buffer_length(&microbuffer));
-  printf("[SEDP] addWriter: SEDP publication sent (%u bytes)\n",
-         (unsigned int)ucdr_buffer_length(&microbuffer));
-#if SEDP_VERBOSE
-  SEDP_LOG("Added new change to sedpPubWriter.\n");
-#endif
+  tryMatchUnmatchedEndpointsLocked();
+  return true;
 }
 
-void SEDPAgent::addReader(Reader &reader) {
-  if (m_endpoints.sedpSubWriter == nullptr) {
-    printf("[SEDP] addReader: sedpSubWriter is nullptr!\n");
-    return;
-  }
-
-  EntityKind_t readerKind =
-      reader.m_attributes.endpointGuid.entityId.entityKind;
-  if (readerKind == EntityKind_t::BUILD_IN_READER_WITH_KEY ||
-      readerKind == EntityKind_t::BUILD_IN_READER_WITHOUT_KEY) {
-    return; // No need to announce builtin endpoints
-  }
-
-  printf("[SEDP] addReader: topic=%s type=%s entity=0x%02x%02x%02x\n",
-         reader.m_attributes.topicName, reader.m_attributes.typeName,
-         reader.m_attributes.endpointGuid.entityId.entityKey[0],
-         reader.m_attributes.endpointGuid.entityId.entityKey[1],
-         reader.m_attributes.endpointGuid.entityId.entityKey[2]);
-
+bool SEDPAgent::addReader(Reader &reader) {
   Lock lock{m_mutex};
-
-  // Check unmatched writers for this new reader
+  if (!announceReaderLocked(reader)) {
+    return false;
+  }
   tryMatchUnmatchedEndpointsLocked();
+  return true;
+}
+
+bool SEDPAgent::announceWriterLocked(const Writer &writer) {
+  const EntityKind_t kind = writer.m_attributes.endpointGuid.entityId.entityKind;
+  if (kind == EntityKind_t::BUILD_IN_WRITER_WITH_KEY ||
+      kind == EntityKind_t::BUILD_IN_WRITER_WITHOUT_KEY) {
+    return true; // Built-in endpoints are not announced through SEDP
+  }
+  return announceEndpointLocked(m_endpoints.sedpPubWriter, writer.m_attributes,
+                                "addWriter");
+}
+
+bool SEDPAgent::announceReaderLocked(const Reader &reader) {
+  const EntityKind_t kind = reader.m_attributes.endpointGuid.entityId.entityKind;
+  if (kind == EntityKind_t::BUILD_IN_READER_WITH_KEY ||
+      kind == EntityKind_t::BUILD_IN_READER_WITHOUT_KEY) {
+    return true; // Built-in endpoints are not announced through SEDP
+  }
+  return announceEndpointLocked(m_endpoints.sedpSubWriter, reader.m_attributes,
+                                "addReader");
+}
+
+bool SEDPAgent::announceEndpointLocked(Writer *sedpWriter,
+                                       const TopicData &attributes,
+                                       const char *operation) {
+  if (sedpWriter == nullptr) {
+    printf("[SEDP] %s: no SEDP writer to announce with\n", operation);
+    return false;
+  }
+  printf("[SEDP] %s: topic=%s type=%s entity=0x%02x%02x%02x\n", operation,
+         attributes.topicName, attributes.typeName,
+         attributes.endpointGuid.entityId.entityKey[0],
+         attributes.endpointGuid.entityId.entityKey[1],
+         attributes.endpointGuid.entityId.entityKey[2]);
 
   ucdrBuffer microbuffer;
   ucdr_init_buffer(&microbuffer, m_buffer,
                    sizeof(m_buffer) / sizeof(m_buffer[0]));
   const uint16_t zero_options = 0;
-
   ucdr_serialize_array_uint8_t(&microbuffer,
                                rtps::SMElement::SCHEME_PL_CDR_LE.data(),
                                rtps::SMElement::SCHEME_PL_CDR_LE.size());
   ucdr_serialize_uint16_t(&microbuffer, zero_options);
-  if (!reader.m_attributes.serializeIntoUcdrBuffer(microbuffer)) {
-    printf("[SEDP] addReader: endpoint QoS serialization failed\n");
-    return;
+  if (!attributes.serializeIntoUcdrBuffer(microbuffer)) {
+    printf("[SEDP] %s: endpoint QoS serialization failed\n", operation);
+    return false;
   }
-  m_endpoints.sedpSubWriter->newChange(ChangeKind_t::ALIVE, m_buffer,
-                                       ucdr_buffer_length(&microbuffer));
-#if SEDP_VERBOSE
-  SEDP_LOG("Added new change to sedpSubWriter.\n");
-#endif
+  const DataSize_t size = ucdr_buffer_length(&microbuffer);
+  if (sedpWriter->newChange(ChangeKind_t::ALIVE, m_buffer, size) == nullptr) {
+    printf("[SEDP] %s: the SEDP writer did not accept the announcement\n",
+           operation);
+    return false;
+  }
+  SEDP_LOG("%s: announcement queued (%u bytes)\n", operation,
+           (unsigned int)size);
+  return true;
 }

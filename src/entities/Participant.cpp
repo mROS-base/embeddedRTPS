@@ -110,29 +110,46 @@ bool Participant::registerOnNewSubscriberMatchedCallback(
 }
 
 rtps::Writer *Participant::addWriter(Writer *pWriter) {
-  if (pWriter != nullptr && m_numWriters != m_writers.size()) {
-    m_writers[m_numWriters++] = pWriter;
-    if (m_hasBuilInEndpoints) {
-      m_sedpAgent.addWriter(*pWriter);
-    }
-    return pWriter;
-  } else {
+  if (pWriter == nullptr) {
     return nullptr;
   }
+  if (!m_hasBuilInEndpoints) {
+    return registerEndpoint(m_writers, m_numWriters, pWriter) ? pWriter : nullptr;
+  }
+  // Announce, register and match in one SEDP critical section. The endpoint
+  // is registered only after its announcement was queued, so a failed
+  // announcement leaves nothing behind and the caller gets nullptr.
+  const bool added = m_sedpAgent.runExclusive([&]() {
+    if (m_numWriters == m_writers.size() ||
+        !m_sedpAgent.announceWriterLocked(*pWriter)) {
+      return false;
+    }
+    registerEndpoint(m_writers, m_numWriters, pWriter);
+    m_sedpAgent.tryMatchUnmatchedEndpointsLocked();
+    return true;
+  });
+  return added ? pWriter : nullptr;
 }
 
 bool Participant::isWritersFull() { return m_numWriters == m_writers.size(); }
 
 rtps::Reader *Participant::addReader(Reader *pReader) {
-  if (pReader != nullptr && m_numReaders != m_readers.size()) {
-    m_readers[m_numReaders++] = pReader;
-    if (m_hasBuilInEndpoints) {
-      m_sedpAgent.addReader(*pReader);
-    }
-    return pReader;
-  } else {
+  if (pReader == nullptr) {
     return nullptr;
   }
+  if (!m_hasBuilInEndpoints) {
+    return registerEndpoint(m_readers, m_numReaders, pReader) ? pReader : nullptr;
+  }
+  const bool added = m_sedpAgent.runExclusive([&]() {
+    if (m_numReaders == m_readers.size() ||
+        !m_sedpAgent.announceReaderLocked(*pReader)) {
+      return false;
+    }
+    registerEndpoint(m_readers, m_numReaders, pReader);
+    m_sedpAgent.tryMatchUnmatchedEndpointsLocked();
+    return true;
+  });
+  return added ? pReader : nullptr;
 }
 
 bool Participant::isReadersFull() { return m_numReaders == m_readers.size(); }

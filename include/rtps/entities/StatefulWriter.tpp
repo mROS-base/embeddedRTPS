@@ -68,9 +68,15 @@ bool StatefulWriterT<NetworkDriver>::init(TopicData attributes,
 
     return false;
   }
-  if (sys_mutex_new(&m_progressSnapshotMutex) != ERR_OK ||
-      sys_mutex_new(&m_heartbeatSnapshotMutex) != ERR_OK) {
+  if (sys_mutex_new(&m_progressSnapshotMutex) != ERR_OK) {
     SFW_LOG("Failed to create snapshot mutex.\n");
+    sys_mutex_free(&m_mutex);
+    return false;
+  }
+  if (sys_mutex_new(&m_heartbeatSnapshotMutex) != ERR_OK) {
+    SFW_LOG("Failed to create snapshot mutex.\n");
+    sys_mutex_free(&m_progressSnapshotMutex);
+    sys_mutex_free(&m_mutex);
     return false;
   }
 
@@ -112,11 +118,29 @@ bool StatefulWriterT<NetworkDriver>::init(TopicData attributes,
     // No task will clear m_thread_running, so destruction must not wait.
     m_running.store(false, std::memory_order_release);
     m_thread_running.store(false, std::memory_order_release);
+    sys_mutex_free(&m_heartbeatSnapshotMutex);
+    sys_mutex_free(&m_progressSnapshotMutex);
+    sys_mutex_free(&m_mutex);
     return false;
   }
 
   m_is_initialized_ = true;
   return true;
+}
+
+template <class NetworkDriver>
+void StatefulWriterT<NetworkDriver>::releaseResources() {
+  if (!m_is_initialized_) {
+    return;
+  }
+  m_running.store(false, std::memory_order_release);
+  while (m_thread_running.load(std::memory_order_acquire)) {
+    sys_msleep(10); // lwIP has no portable thread join API.
+  }
+  sys_mutex_free(&m_heartbeatSnapshotMutex);
+  sys_mutex_free(&m_progressSnapshotMutex);
+  sys_mutex_free(&m_mutex);
+  m_is_initialized_ = false;
 }
 
 template <class NetworkDriver>
