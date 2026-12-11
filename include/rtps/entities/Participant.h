@@ -146,6 +146,8 @@ public:
   Reader *lookupReaderByWriterGuid(const Guid_t &writerGuid) const;
 
 private:
+  bool removeRemoteParticipant(const GuidPrefix_t &prefix, bool onlyIfExpired);
+  bool takeRemoteParticipant(const GuidPrefix_t &prefix, bool onlyIfExpired);
   friend class SizeInspector;
   MessageReceiver m_receiver;
   bool m_hasBuilInEndpoints = false;

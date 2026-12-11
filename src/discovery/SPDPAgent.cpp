@@ -111,6 +111,9 @@ void SPDPAgent::runBroadcast(void *args) {
 #endif
     if (agent.m_cycleHB == Config::SPDP_CYCLECOUNT_HEARTBEAT) {
       agent.m_cycleHB = 0;
+      // Under the SPDP lock: an announcement of an expiring participant is
+      // processed either before its removal or after it.
+      Lock lock{agent.m_mutex};
       agent.mp_participant->checkAndResetHeartbeats();
     } else {
       agent.m_cycleHB++;

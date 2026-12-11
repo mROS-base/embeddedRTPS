@@ -143,6 +143,12 @@ void SEDPAgent::addUnmatchedRemoteReader(const TopicData &readerData) {
 
 void SEDPAgent::removeUnmatchedEntitiesOfParticipant(
     const GuidPrefix_t &guidPrefix) {
+  Lock lock{m_mutex};
+  removeUnmatchedEntitiesOfParticipantLocked(guidPrefix);
+}
+
+void SEDPAgent::removeUnmatchedEntitiesOfParticipantLocked(
+    const GuidPrefix_t &guidPrefix) {
   auto isElementToRemove = [&](const TopicDataCompressed &topicData) {
     return topicData.endpointGuid.prefix == guidPrefix;
   };
@@ -151,7 +157,6 @@ void SEDPAgent::removeUnmatchedEntitiesOfParticipant(
     return (*static_cast<decltype(isElementToRemove) *>(arg))(value);
   };
 
-  Lock lock{m_mutex};
   m_unmatchedRemoteReaders.remove(thunk, &isElementToRemove);
   m_unmatchedRemoteWriters.remove(thunk, &isElementToRemove);
 }

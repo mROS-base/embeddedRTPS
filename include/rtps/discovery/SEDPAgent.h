@@ -27,6 +27,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 
 #include "rtps/discovery/BuiltInEndpoints.h"
 #include "rtps/discovery/TopicData.h"
+#include "rtps/utils/Lock.h"
 
 namespace rtps {
 
@@ -45,6 +46,15 @@ public:
   void registerOnNewSubscriberMatchedCallback(void (*callback)(void *arg),
                                               void *args);
   void removeUnmatchedEntitiesOfParticipant(const GuidPrefix_t &guidPrefix);
+  // Only with the SEDP lock held, inside runExclusive().
+  void removeUnmatchedEntitiesOfParticipantLocked(
+      const GuidPrefix_t &guidPrefix);
+  // Runs fn with the SEDP lock held: no announcement is processed and no
+  // endpoint is matched until fn returns. Lock order: SPDP, SEDP, Participant.
+  template <class Fn> auto runExclusive(Fn fn) -> decltype(fn()) {
+    Lock lock{m_mutex};
+    return fn();
+  }
   // Legacy names: these now report the bounded discovered-endpoint
   // registries, which intentionally retain endpoints after matching.
   uint32_t getNumRemoteUnmatchedReaders();

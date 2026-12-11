@@ -355,16 +355,44 @@ bool Participant::addNewRemoteParticipant(
 }
 
 bool Participant::removeRemoteParticipant(const GuidPrefix_t &prefix) {
+  return removeRemoteParticipant(prefix, false);
+}
+
+bool Participant::removeRemoteParticipant(const GuidPrefix_t &prefix,
+                                          bool onlyIfExpired) {
+  // The SEDP lock is held for the whole removal, so no announcement can
+  // install a proxy of this participant between the check and the cleanup.
+  // The expiry path also holds the SPDP lock (see SPDPAgent::runBroadcast),
+  // so the lease cannot be refreshed and the participant cannot be
+  // rediscovered meanwhile.
+  return m_sedpAgent.runExclusive([&]() {
+    if (!takeRemoteParticipant(prefix, onlyIfExpired)) {
+      return false;
+    }
+    m_sedpAgent.removeUnmatchedEntitiesOfParticipantLocked(prefix);
+    removeAllEntitiesOfParticipant(prefix);
+    return true;
+  });
+}
+
+bool Participant::takeRemoteParticipant(const GuidPrefix_t &prefix,
+                                        bool onlyIfExpired) {
   auto isElementToRemove = [&](const ParticipantProxyData &proxy) {
     return proxy.m_guid.prefix == prefix;
   };
   auto thunk = [](void *arg, const ParticipantProxyData &value) {
     return (*static_cast<decltype(isElementToRemove) *>(arg))(value);
   };
-  // Called without m_mutex held: the SEDP lock must be taken first.
-  m_sedpAgent.removeUnmatchedEntitiesOfParticipant(prefix);
-  removeAllEntitiesOfParticipant(prefix);
   Lock lock{m_mutex};
+  if (onlyIfExpired) {
+    // Recheck under the lock: SPDP may have refreshed the lease after the
+    // expiry scan.
+    for (auto &remote : m_remoteParticipants) {
+      if (remote.m_guid.prefix == prefix && remote.isAlive()) {
+        return false;
+      }
+    }
+  }
   return m_remoteParticipants.remove(thunk, &isElementToRemove);
 }
 
@@ -418,7 +446,9 @@ void Participant::refreshRemoteParticipantLiveliness(
   };
   Lock lock{m_mutex};
   auto remoteParticipant = m_remoteParticipants.find(thunk, &isElementToFind);
-  remoteParticipant->onAliveSignal();
+  if (remoteParticipant != nullptr) {
+    remoteParticipant->onAliveSignal();
+  }
 }
 
 bool Participant::hasReaderWithMulticastLocator(ip4_addr_t address) {
@@ -448,9 +478,10 @@ void Participant::addHeartbeat(GuidPrefix_t sourceGuidPrefix) {
 }
 
 bool Participant::checkAndResetHeartbeats() {
-  // Collect expired participants under m_mutex, then remove them without it:
-  // removal takes the SEDP lock, which must come before m_mutex. This also
-  // avoids removing elements from the pool while iterating over it.
+  // Called with the SPDP lock held. Collect candidates under m_mutex, then
+  // remove each one that is still expired: removal takes the SEDP lock, which
+  // must come before m_mutex, and must not remove from the pool while it is
+  // being iterated.
   std::array<GuidPrefix_t, Config::SPDP_MAX_NUMBER_FOUND_PARTICIPANTS>
       expired{};
   uint32_t numExpired = 0;
@@ -470,9 +501,8 @@ bool Participant::checkAndResetHeartbeats() {
     }
   }
   for (uint32_t i = 0; i < numExpired; ++i) {
-    PARTICIPANT_LOG("removing remote participant\n");
-    if (!removeRemoteParticipant(expired[i])) {
-      return false;
+    if (removeRemoteParticipant(expired[i], true)) {
+      PARTICIPANT_LOG("removed expired remote participant\n");
     }
   }
   return true;
