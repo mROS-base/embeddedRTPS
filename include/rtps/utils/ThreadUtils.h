@@ -3,6 +3,13 @@
 
 #include "lwip/sys.h"
 #include "rtps/config.h"
+#if defined(ESP_PLATFORM)
+// ESP-IDF: include FreeRTOS directly rather than relying on the lwIP port to
+// pull it in, so exitCurrentThread() can never silently fall back to
+// returning (ESP-IDF aborts when a task returns).
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
 
 namespace rtps {
 
