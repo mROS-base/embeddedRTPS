@@ -82,10 +82,15 @@ inline bool heartbeatAssertsWriter(bool livelinessFlag,
   return livelinessFlag || offeredLivelinessKind == 0; // AUTOMATIC
 }
 
-// A local Writer with a finite lease asserts itself on the wire at half the
-// lease, so one lost assertion does not expire the remote Reader's lease.
+// A local Writer with a finite lease asserts itself on the wire every quarter
+// of the lease: a ParticipantMessage for the participant, and a HEARTBEAT to
+// its Reliable Readers. The remote Reader's lease then runs out only when
+// about three assertions in a row are lost. At half the lease, one lost
+// assertion plus some jitter was enough on a lossy link.
+constexpr uint32_t LIVELINESS_ASSERTIONS_PER_LEASE = 4;
 inline uint32_t livelinessAssertionPeriodMs(uint32_t leaseMs) {
-  return leaseMs / 2 == 0 ? 1 : leaseMs / 2;
+  const uint32_t period = leaseMs / LIVELINESS_ASSERTIONS_PER_LEASE;
+  return period == 0 ? 1 : period;
 }
 
 inline bool livelinessAssertionDue(bool hasAsserted, uint32_t lastAssertMs,
