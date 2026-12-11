@@ -138,11 +138,9 @@ private:
   std::atomic<uint32_t> m_minWriterLivelinessLeaseMs{0};
   bool m_hasAssertedParticipantLiveliness = false;
   uint32_t m_lastParticipantLivelinessMs = 0;
-  SequenceNumber_t m_participantMessageSN{0, 0};
   void noteWriterLivelinessLease(uint32_t leaseMs);
   void assertParticipantLivelinessIfDue();
-  void sendParticipantMessage(const Participant &part,
-                              const LocatorIPv4 &destination);
+  bool hasRoomForBuiltinEndpoints() const;
 
   void receiveCallback(const PacketInfo &packet);
   GuidPrefix_t generateGuidPrefix(ParticipantId_t id) const;

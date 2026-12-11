@@ -76,6 +76,7 @@ private:
   void configureEndianessAndOptions(ucdrBuffer &buffer);
   void processProxyData();
   bool addProxiesForBuiltInEndpoints();
+  void bindRemoteBuiltinEndpoints(const LocatorIPv4 &locator);
 
   void addInlineQos();
   void addParticipantParameters();

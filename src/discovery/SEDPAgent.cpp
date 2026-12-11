@@ -87,6 +87,9 @@ void SEDPAgent::receiveCallbackSubscriber(
 }
 
 void SEDPAgent::onNewPublisher(const ReaderCacheChange &change) {
+  if (change.kind != ChangeKind_t::ALIVE) {
+    return;
+  }
   Lock lock{m_mutex};
 #if SEDP_VERBOSE
   SEDP_LOG("New publisher\n");
@@ -203,6 +206,9 @@ void SEDPAgent::onNewPublisher(const TopicData &writerData) {
 }
 
 void SEDPAgent::onNewSubscriber(const ReaderCacheChange &change) {
+  if (change.kind != ChangeKind_t::ALIVE) {
+    return;
+  }
   Lock lock{m_mutex};
 #if SEDP_VERBOSE
   SEDP_LOG("New subscriber\n");

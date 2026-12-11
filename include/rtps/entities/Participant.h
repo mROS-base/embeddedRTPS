@@ -117,6 +117,9 @@ public:
   // Apply a ParticipantMessageData liveliness assertion from prefix.
   void assertRemoteLiveliness(const GuidPrefix_t &prefix,
                               uint32_t participantMessageKind);
+  // Publish a ParticipantMessageData liveliness assertion of this
+  // participant through its Reliable built-in writer.
+  bool assertLiveliness(uint32_t participantMessageKind);
   // Calls callback(const ParticipantProxyData &) for every discovered
   // remote participant, under the participant lock.
   template <class Callback> void forEachRemoteParticipant(Callback callback) {
@@ -160,6 +163,9 @@ private:
   friend class SizeInspector;
   MessageReceiver m_receiver;
   bool m_hasBuilInEndpoints = false;
+  Writer *m_participantMessageWriter = nullptr;
+  static void receiveParticipantMessage(void *callee,
+                                        const ReaderCacheChange &change);
   std::array<uint8_t, 3> m_nextUserEntityId{{0, 0, 1}};
   std::array<Writer *, Config::NUM_WRITERS_PER_PARTICIPANT> m_writers{};
   uint8_t m_numWriters = 0;

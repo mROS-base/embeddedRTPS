@@ -78,9 +78,13 @@ void StatefulReaderT<NetworkDriver>::releaseResources() {
 template <class NetworkDriver>
 void StatefulReaderT<NetworkDriver>::newChange(
     const ReaderCacheChange &cacheChange) {
-  if (!readerPayloadSupported(
-          cacheChange.getData(), cacheChange.getDataSize()) ||
-      (isUserReader() &&
+  // Disposed or unregistered changes carry no payload; only built-in Readers
+  // (SEDP) take them.
+  const bool alive = cacheChange.kind == ChangeKind_t::ALIVE;
+  if ((!alive && isUserReader()) ||
+      (alive && !readerPayloadSupported(cacheChange.getData(),
+                                        cacheChange.getDataSize())) ||
+      (alive && isUserReader() &&
        !mros2UserCdrPayloadSupported(
            cacheChange.getData(), cacheChange.getDataSize()))) {
     Lock lock{m_mutex};

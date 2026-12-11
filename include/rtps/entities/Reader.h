@@ -47,10 +47,15 @@ public:
   const DataSize_t size;
   const Guid_t writerGuid;
   const SequenceNumber_t sn;
+  // The 16-byte key hash from inline QoS, or nullptr. A disposed or
+  // unregistered change of a built-in endpoint identifies its instance by it.
+  const uint8_t *const keyHash;
 
   ReaderCacheChange(ChangeKind_t kind, Guid_t &writerGuid, SequenceNumber_t sn,
-                    const uint8_t *data, DataSize_t size)
-      : data(data), kind(kind), size(size), writerGuid(writerGuid), sn(sn){};
+                    const uint8_t *data, DataSize_t size,
+                    const uint8_t *keyHash = nullptr)
+      : data(data), kind(kind), size(size), writerGuid(writerGuid), sn(sn),
+        keyHash(keyHash){};
 
   ~ReaderCacheChange() =
       default; // No need to free data. It's not owned by this object

@@ -68,49 +68,6 @@ inline bool livelinessKindAssertedBy(uint32_t participantMessageKind,
   return false;
 }
 
-// Locate the serialized payload of a DATA submessage body that may carry
-// inline QoS. body points at extraFlags (right after the submessage header)
-// and bodySize is octetsToNextHeader. Returns false when malformed.
-inline bool locateDataPayload(const uint8_t *body, size_t bodySize,
-                              bool littleEndian, bool hasInlineQos,
-                              const uint8_t *&payload, size_t &payloadSize) {
-  if (body == nullptr || bodySize < 4) {
-    return false;
-  }
-  const uint16_t octetsToInlineQos =
-      littleEndian ? static_cast<uint16_t>(body[2] | (body[3] << 8))
-                   : static_cast<uint16_t>((body[2] << 8) | body[3]);
-  size_t offset = 4 + static_cast<size_t>(octetsToInlineQos);
-  if (offset > bodySize) {
-    return false;
-  }
-  if (hasInlineQos) {
-    while (true) {
-      if (bodySize - offset < 4) {
-        return false;
-      }
-      const uint8_t *param = body + offset;
-      const uint16_t pid =
-          littleEndian ? static_cast<uint16_t>(param[0] | (param[1] << 8))
-                       : static_cast<uint16_t>((param[0] << 8) | param[1]);
-      const uint16_t length =
-          littleEndian ? static_cast<uint16_t>(param[2] | (param[3] << 8))
-                       : static_cast<uint16_t>((param[2] << 8) | param[3]);
-      offset += 4;
-      if (pid == 0x0001) { // PID_SENTINEL
-        break;
-      }
-      if (bodySize - offset < length) {
-        return false;
-      }
-      offset += length;
-    }
-  }
-  payload = body + offset;
-  payloadSize = bodySize - offset;
-  return true;
-}
-
 } // namespace rtps
 
 #endif // RTPS_MESSAGES_PARTICIPANTMESSAGE_H

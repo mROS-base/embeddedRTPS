@@ -134,6 +134,11 @@ void SPDPAgent::handleSPDPPackage(const ReaderCacheChange &cacheChange) {
     return;
   }
 
+  // A participant that leaves is removed when its lease expires.
+  if (cacheChange.kind != ChangeKind_t::ALIVE) {
+    return;
+  }
+
   Lock lock{m_mutex};
   if (cacheChange.size > m_inputBuffer.size()) {
     SPDP_LOG("Input buffer to small\n");
@@ -218,6 +223,52 @@ void SPDPAgent::processProxyData() {
 #endif
 }
 
+namespace rtps {
+namespace {
+// Match a local built-in Reader with a remote Writer the participant announced.
+void bindRemoteWriter(bool announced, Reader *local, const Guid_t &remote,
+                      const LocatorIPv4 &locator) {
+  if (announced && local != nullptr && !local->knowWriterId(remote)) {
+    local->addNewMatchedWriter(WriterProxy{remote, locator});
+  }
+}
+
+// Match a local built-in Writer with a remote Reader the participant announced.
+void bindRemoteReader(bool announced, Writer *local, const Guid_t &remote,
+                      const LocatorIPv4 &locator) {
+  if (announced && local != nullptr && !local->knowReaderId(remote)) {
+    local->addNewMatchedReader(ReaderProxy{remote, locator});
+  }
+}
+} // namespace
+} // namespace rtps
+
+void SPDPAgent::bindRemoteBuiltinEndpoints(const LocatorIPv4 &locator) {
+  ParticipantProxyData &remote = m_proxyDataBuffer;
+  const GuidPrefix_t &prefix = remote.m_guid.prefix;
+  const BuiltInEndpoints &local = m_buildInEndpoints;
+  bindRemoteWriter(remote.hasPublicationWriter(), local.sedpPubReader,
+                   {prefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_WRITER},
+                   locator);
+  bindRemoteWriter(remote.hasSubscriptionWriter(), local.sedpSubReader,
+                   {prefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_WRITER},
+                   locator);
+  bindRemoteWriter(remote.hasParticipantMessageWriter(),
+                   local.participantMessageReader,
+                   {prefix, ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_WRITER},
+                   locator);
+  bindRemoteReader(remote.hasPublicationReader(), local.sedpPubWriter,
+                   {prefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_READER},
+                   locator);
+  bindRemoteReader(remote.hasSubscriptionReader(), local.sedpSubWriter,
+                   {prefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_READER},
+                   locator);
+  bindRemoteReader(remote.hasParticipantMessageReader(),
+                   local.participantMessageWriter,
+                   {prefix, ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_READER},
+                   locator);
+}
+
 bool SPDPAgent::addProxiesForBuiltInEndpoints() {
 
   LocatorIPv4 *locator = nullptr;
@@ -240,34 +291,7 @@ bool SPDPAgent::addProxiesForBuiltInEndpoints() {
   const char *addr = ip4addr_ntoa(&ip4addr);
   SPDP_LOG("Adding IPv4 Locator %s\n", addr);
 
-  if (m_proxyDataBuffer.hasPublicationWriter()) {
-    const WriterProxy proxy{{m_proxyDataBuffer.m_guid.prefix,
-                             ENTITYID_SEDP_BUILTIN_PUBLICATIONS_WRITER},
-                            *locator};
-    m_buildInEndpoints.sedpPubReader->addNewMatchedWriter(proxy);
-  }
-
-  if (m_proxyDataBuffer.hasSubscriptionWriter()) {
-    const WriterProxy proxy{{m_proxyDataBuffer.m_guid.prefix,
-                             ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_WRITER},
-                            *locator};
-    m_buildInEndpoints.sedpSubReader->addNewMatchedWriter(proxy);
-  }
-
-  if (m_proxyDataBuffer.hasPublicationReader()) {
-    const ReaderProxy proxy{{m_proxyDataBuffer.m_guid.prefix,
-                             ENTITYID_SEDP_BUILTIN_PUBLICATIONS_READER},
-                            *locator};
-    m_buildInEndpoints.sedpPubWriter->addNewMatchedReader(proxy);
-  }
-
-  if (m_proxyDataBuffer.hasSubscriptionReader()) {
-    const ReaderProxy proxy{{m_proxyDataBuffer.m_guid.prefix,
-                             ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_READER},
-                            *locator};
-    m_buildInEndpoints.sedpSubWriter->addNewMatchedReader(proxy);
-  }
-
+  bindRemoteBuiltinEndpoints(*locator);
   return true;
 }
 
@@ -390,40 +414,7 @@ void SPDPAgent::updateSedpEndpointProxies(bool reachableByAdvertisedLocator) {
     remoteLocator.address = Config::REMOTE_PARTICIPANT_IP;
     remoteLocator.port =
         advertised != nullptr ? advertised->port : Config::REMOTE_SEDP_PORT;
-    const GuidPrefix_t remotePrefix = m_proxyDataBuffer.m_guid.prefix;
-
-    const Guid_t remotePubWriter = {
-        remotePrefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_WRITER};
-    if (m_proxyDataBuffer.hasPublicationWriter() &&
-        m_buildInEndpoints.sedpPubReader != nullptr &&
-        !m_buildInEndpoints.sedpPubReader->knowWriterId(remotePubWriter)) {
-      m_buildInEndpoints.sedpPubReader->addNewMatchedWriter(
-          WriterProxy{remotePubWriter, remoteLocator});
-    }
-    const Guid_t remoteSubWriter = {
-        remotePrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_WRITER};
-    if (m_proxyDataBuffer.hasSubscriptionWriter() &&
-        m_buildInEndpoints.sedpSubReader != nullptr &&
-        !m_buildInEndpoints.sedpSubReader->knowWriterId(remoteSubWriter)) {
-      m_buildInEndpoints.sedpSubReader->addNewMatchedWriter(
-          WriterProxy{remoteSubWriter, remoteLocator});
-    }
-    const Guid_t remotePubReader = {
-        remotePrefix, ENTITYID_SEDP_BUILTIN_PUBLICATIONS_READER};
-    if (m_proxyDataBuffer.hasPublicationReader() &&
-        m_buildInEndpoints.sedpPubWriter != nullptr &&
-        !m_buildInEndpoints.sedpPubWriter->knowReaderId(remotePubReader)) {
-      m_buildInEndpoints.sedpPubWriter->addNewMatchedReader(
-          ReaderProxy{remotePubReader, remoteLocator});
-    }
-    const Guid_t remoteSubReader = {
-        remotePrefix, ENTITYID_SEDP_BUILTIN_SUBSCRIPTIONS_READER};
-    if (m_proxyDataBuffer.hasSubscriptionReader() &&
-        m_buildInEndpoints.sedpSubWriter != nullptr &&
-        !m_buildInEndpoints.sedpSubWriter->knowReaderId(remoteSubReader)) {
-      m_buildInEndpoints.sedpSubWriter->addNewMatchedReader(
-          ReaderProxy{remoteSubReader, remoteLocator});
-    }
+    bindRemoteBuiltinEndpoints(remoteLocator);
   }
 
   // The configured peer now has real routes; drop the bootstrap ones.

@@ -175,77 +175,26 @@ void Domain::assertParticipantLivelinessIfDue() {
   }
   m_hasAssertedParticipantLiveliness = true;
   m_lastParticipantLivelinessMs = nowMs;
-  ++m_participantMessageSN;
   for (ParticipantId_t id = PARTICIPANT_START_ID; id < m_nextParticipantId;
        ++id) {
-    Participant &part = m_participants[id];
-    // Collect destinations under the participant lock, send after it.
-    std::array<LocatorIPv4, Config::SPDP_MAX_NUMBER_FOUND_PARTICIPANTS>
-        destinations{};
-    size_t count = 0;
-    part.forEachRemoteParticipant([&](const ParticipantProxyData &remote) {
-      if ((remote.m_availableBuiltInEndpoints &
-           SMElement::BuildInEndpointSet::BIE_PARTICIPANT_MESSAGE_DATA_READER) ==
-              0 ||
-          count >= destinations.size()) {
-        return;
-      }
-      const LocatorIPv4 *destination = nullptr;
-      for (const auto &locator : remote.m_metatrafficUnicastLocatorList) {
-        if (!locator.isValid()) {
-          continue;
-        }
-        if (destination == nullptr || locator.isSameSubnet()) {
-          destination = &locator;
-        }
-        if (locator.isSameSubnet()) {
-          break;
-        }
-      }
-      if (destination != nullptr) {
-        destinations[count++] = *destination;
-      }
-    });
-    for (size_t index = 0; index < count; ++index) {
-      sendParticipantMessage(part, destinations[index]);
-    }
+    m_participants[id - PARTICIPANT_START_ID].assertLiveliness(
+        PARTICIPANT_MESSAGE_KIND_AUTOMATIC);
   }
 }
 
-void Domain::sendParticipantMessage(const Participant &part,
-                                    const LocatorIPv4 &destination) {
-  std::array<uint8_t, PARTICIPANT_MESSAGE_SIZE> message{};
-  if (!serializeParticipantMessage(part.m_guidPrefix,
-                                   PARTICIPANT_MESSAGE_KIND_AUTOMATIC,
-                                   message.data(), message.size())) {
-    return;
-  }
-  PBufWrapper payload(static_cast<DataSize_t>(message.size()));
-  if (!payload.isValid() ||
-      !payload.append(message.data(), static_cast<DataSize_t>(message.size()))) {
-    return;
-  }
-
-  // DATA plus a HEARTBEAT announcing only this sequence number, so a
-  // Reliable remote Reader never waits for earlier, superseded assertions.
-  // The HEARTBEAT count grows with the sequence number.
-  PacketInfo info;
-  info.srcPort = getBuiltInUnicastPort(part.m_participantId);
-  info.destAddr = destination.getIp4Address();
-  info.destPort = static_cast<Ip4Port_t>(destination.port);
-  if (!MessageFactory::addHeader(info.buffer, part.m_guidPrefix) ||
-      !MessageFactory::addSubMessageData(
-          info.buffer, payload, false, m_participantMessageSN,
-          ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_WRITER,
-          ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_READER) ||
-      !MessageFactory::addHeartbeat(
-          info.buffer, ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_WRITER,
-          ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_READER,
-          m_participantMessageSN, m_participantMessageSN,
-          Count_t{static_cast<int32_t>(m_participantMessageSN.low)})) {
-    return;
-  }
-  m_transport.sendPacket(info);
+bool Domain::hasRoomForBuiltinEndpoints() const {
+  // Per participant: SPDP writer and reader (Best Effort); SEDP publications,
+  // SEDP subscriptions and ParticipantMessage writers and readers (Reliable).
+  constexpr size_t statelessPerParticipant = 1;
+  constexpr size_t statefulPerParticipant = 3;
+  return m_numStatelessWriters + statelessPerParticipant <=
+             m_statelessWriters.size() &&
+         m_numStatelessReaders + statelessPerParticipant <=
+             m_statelessReaders.size() &&
+         m_numStatefulWriters + statefulPerParticipant <=
+             m_statefulWriters.size() &&
+         m_numStatefulReaders + statefulPerParticipant <=
+             m_statefulReaders.size();
 }
 
 void Domain::receiveCallback(const PacketInfo &packet) {
@@ -306,6 +255,11 @@ rtps::Participant *Domain::createParticipant() {
   auto nextSlot =
       static_cast<uint8_t>(m_nextParticipantId - PARTICIPANT_START_ID);
   if (m_initComplete || m_participants.size() <= nextSlot) {
+    return nullptr;
+  }
+
+  if (!hasRoomForBuiltinEndpoints()) {
+    DOMAIN_LOG("Domain: no endpoint slots left for the built-in endpoints\n");
     return nullptr;
   }
 
@@ -378,6 +332,23 @@ void Domain::createBuiltinWritersAndReaders(Participant &part) {
   sedpSubWriter.init(sedpAttributes, TopicKind_t::NO_KEY, &m_threadPool,
                      m_transport);
 
+  // ParticipantMessage, for liveliness assertions (DDSI-RTPS 8.4.13)
+  StatefulReader &participantMessageReader =
+      m_statefulReaders[m_numStatefulReaders++];
+  StatefulWriter &participantMessageWriter =
+      m_statefulWriters[m_numStatefulWriters++];
+  sedpAttributes.endpointGuid.entityId =
+      ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_READER;
+  participantMessageReader.init(sedpAttributes, m_transport);
+  sedpAttributes.endpointGuid.entityId =
+      ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_WRITER;
+  participantMessageWriter.init(sedpAttributes, TopicKind_t::WITH_KEY,
+                                &m_threadPool, m_transport);
+  // One instance per participant and kind, and only AUTOMATIC is sent: the
+  // latest assertion supersedes the earlier ones.
+  participantMessageWriter.setKeepAll(false);
+  participantMessageWriter.setHistoryDepth(1);
+
   // COLLECT
   BuiltInEndpoints endpoints{};
   endpoints.spdpWriter = &spdpWriter;
@@ -386,6 +357,8 @@ void Domain::createBuiltinWritersAndReaders(Participant &part) {
   endpoints.sedpSubReader = &sedpSubReader;
   endpoints.sedpPubWriter = &sedpPubWriter;
   endpoints.sedpSubWriter = &sedpSubWriter;
+  endpoints.participantMessageReader = &participantMessageReader;
+  endpoints.participantMessageWriter = &participantMessageWriter;
 
   part.addBuiltInEndpoints(endpoints);
   publishMonitoredEndpoints();

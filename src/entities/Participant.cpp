@@ -539,6 +539,48 @@ void Participant::addBuiltInEndpoints(BuiltInEndpoints &endpoints) {
   addReader(endpoints.sedpPubReader);
   addWriter(endpoints.sedpSubWriter);
   addReader(endpoints.sedpSubReader);
+  if (endpoints.participantMessageWriter != nullptr &&
+      endpoints.participantMessageReader != nullptr) {
+    m_participantMessageWriter = endpoints.participantMessageWriter;
+    endpoints.participantMessageReader->registerCallback(
+        receiveParticipantMessage, this);
+    addWriter(endpoints.participantMessageWriter);
+    addReader(endpoints.participantMessageReader);
+  }
+}
+
+void Participant::receiveParticipantMessage(void *callee,
+                                            const ReaderCacheChange &change) {
+  // Disposals and unregistrations carry no assertion.
+  if (callee == nullptr || change.kind != ChangeKind_t::ALIVE) {
+    return;
+  }
+  GuidPrefix_t assertedPrefix;
+  uint32_t kind = 0;
+  // A participant may only assert its own liveliness.
+  if (!parseParticipantMessage(change.getData(), change.getDataSize(),
+                               assertedPrefix, kind) ||
+      !(assertedPrefix == change.writerGuid.prefix)) {
+    return;
+  }
+  static_cast<Participant *>(callee)->assertRemoteLiveliness(assertedPrefix,
+                                                            kind);
+}
+
+bool Participant::assertLiveliness(uint32_t participantMessageKind) {
+  if (m_participantMessageWriter == nullptr) {
+    return false;
+  }
+  std::array<uint8_t, PARTICIPANT_MESSAGE_SIZE> message{};
+  if (!serializeParticipantMessage(m_guidPrefix, participantMessageKind,
+                                   message.data(), message.size())) {
+    return false;
+  }
+  // Keep Last 1: the new assertion replaces the previous one in the history
+  // and is repaired like any Reliable sample until acknowledged.
+  return m_participantMessageWriter->newChange(
+             ChangeKind_t::ALIVE, message.data(),
+             static_cast<DataSize_t>(message.size())) != nullptr;
 }
 
 void Participant::newMessage(const uint8_t *data, DataSize_t size) {

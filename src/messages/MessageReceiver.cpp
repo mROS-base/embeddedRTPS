@@ -23,7 +23,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 */
 
 #include "rtps/messages/MessageReceiver.h"
-#include "rtps/messages/ParticipantMessage.h"
+#include "rtps/messages/DataSubmessageBody.h"
 #include <rtps/entities/Participant.h>
 
 #include "rtps/entities/Reader.h"
@@ -203,40 +203,42 @@ bool MessageReceiver::processDataSubmessage(
     return false;
   }
 
-  if (dataSubmsg.writerId == ENTITYID_P2P_BUILTIN_PARTICIPANT_MESSAGE_WRITER) {
-    // Built-in participant-message endpoint: liveliness assertions, which
-    // may carry inline QoS (key hash). No local Reader entity is needed.
-    const uint8_t *payload = nullptr;
-    size_t payloadSize = 0;
-    GuidPrefix_t assertedPrefix;
-    uint32_t kind = 0;
-    if (locateDataPayload(
+  const uint8_t *serializedData = nullptr;
+  DataSize_t size = 0;
+  ChangeKind_t kind = ChangeKind_t::ALIVE;
+  DataSubmessageBody body;
+  if (isBuiltinEntity(dataSubmsg.writerId)) {
+    // Built-in endpoints (SEDP, ParticipantMessage) may send inline QoS, and
+    // announce a disposed or unregistered instance by its key hash alone.
+    if (!parseDataSubmessageBody(
             msgInfo.getPointerToCurrentPos() + SubmessageHeader::getRawSize(),
-            submsgHeader.octetsToNextHeader,
-            (submsgHeader.flags & FLAG_LITTLE_ENDIAN) != 0,
-            (submsgHeader.flags & FLAG_INLINE_QOS) != 0, payload,
-            payloadSize) &&
-        parseParticipantMessage(payload, payloadSize, assertedPrefix, kind) &&
-        assertedPrefix == sourceGuidPrefix) {
-      mp_part->assertRemoteLiveliness(sourceGuidPrefix, kind);
+            submsgHeader.octetsToNextHeader, submsgHeader.flags, body)) {
+      return false;
     }
-    return true;
-  }
-
-  const uint8_t *serializedData =
-      msgInfo.getPointerToCurrentPos() + dataHeaderSize;
-
-  const DataSize_t size =
-      submsgHeader.octetsToNextHeader - fixedBodySize;
-  if (!dataPayloadContractSupported(dataSubmsg, size)) {
-    return false;
+    kind = body.changeKind();
+    if (kind == ChangeKind_t::ALIVE && body.payloadSize < 4) {
+      return false;
+    }
+    if (kind != ChangeKind_t::ALIVE && !body.hasKeyHash) {
+      return false;
+    }
+    serializedData = body.payload;
+    size = static_cast<DataSize_t>(body.payloadSize);
+  } else {
+    // User data: the subset mROS 2 supports (no inline QoS, a payload).
+    serializedData = msgInfo.getPointerToCurrentPos() + dataHeaderSize;
+    size = submsgHeader.octetsToNextHeader - fixedBodySize;
+    if (!dataPayloadContractSupported(dataSubmsg, size)) {
+      return false;
+    }
   }
 
   RECV_LOG("Received data message size %u", (int)size);
 
   Guid_t writerGuid{sourceGuidPrefix, dataSubmsg.writerId};
-  ReaderCacheChange change{ChangeKind_t::ALIVE, writerGuid,
-                           dataSubmsg.writerSN, serializedData, size};
+  ReaderCacheChange change{kind, writerGuid, dataSubmsg.writerSN,
+                           serializedData, size,
+                           body.hasKeyHash ? body.keyHash.data() : nullptr};
   if (dataSubmsg.readerId == ENTITYID_UNKNOWN) {
     mp_part->deliverChangeToReaders(change);
   } else {

@@ -77,6 +77,8 @@ public:
   inline bool hasPublicationReader();
   inline bool hasSubscriptionWriter();
   inline bool hasSubscriptionReader();
+  inline bool hasParticipantMessageWriter();
+  inline bool hasParticipantMessageReader();
 
   inline void onAliveSignal();
   inline bool isAlive();
@@ -142,6 +144,16 @@ bool ParticipantProxyData::hasSubscriptionWriter() {
 bool ParticipantProxyData::hasSubscriptionReader() {
   return (m_availableBuiltInEndpoints &
           DISC_BUILTIN_ENDPOINT_SUBSCRIPTION_DETECTOR) != 0;
+}
+
+bool ParticipantProxyData::hasParticipantMessageWriter() {
+  return (m_availableBuiltInEndpoints &
+          BUILTIN_ENDPOINT_PARTICIPANT_MESSAGE_DATA_WRITER) != 0;
+}
+
+bool ParticipantProxyData::hasParticipantMessageReader() {
+  return (m_availableBuiltInEndpoints &
+          BUILTIN_ENDPOINT_PARTICIPANT_MESSAGE_DATA_READER) != 0;
 }
 
 void ParticipantProxyData::onAliveSignal() {

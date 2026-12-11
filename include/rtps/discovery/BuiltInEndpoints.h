@@ -39,6 +39,10 @@ struct BuiltInEndpoints {
   Reader *sedpPubReader = nullptr;
   Writer *sedpSubWriter = nullptr;
   Reader *sedpSubReader = nullptr;
+  // ParticipantMessage (DDSI-RTPS 8.4.13): Reliable, Transient Local, Keep
+  // Last 1. Carries the participant's AUTOMATIC liveliness assertions.
+  Writer *participantMessageWriter = nullptr;
+  Reader *participantMessageReader = nullptr;
 };
 } // namespace rtps
 

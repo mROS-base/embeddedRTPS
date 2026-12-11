@@ -118,6 +118,12 @@ struct EntityId_t {
   bool operator!=(const EntityId_t &other) const { return !(*this == other); }
 };
 
+// Built-in entities (SPDP, SEDP, ParticipantMessage) have both top bits of
+// their kind set (DDSI-RTPS 9.3.1.2).
+inline bool isBuiltinEntity(const EntityId_t &id) {
+  return (static_cast<uint8_t>(id.entityKind) & 0xc0) == 0xc0;
+}
+
 struct Guid_t {
   GuidPrefix_t prefix;
   EntityId_t entityId;
