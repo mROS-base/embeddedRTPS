@@ -174,7 +174,15 @@ bool MessageReceiver::processSubmessage(MessageProcessingInfo &msgInfo,
     return false;
   }
 
-  return success;
+  // A submessage that is well framed but cannot be used (unsupported or
+  // malformed body) is skipped; the ones after it in the datagram, such as a
+  // HEARTBEAT or GAP, are still processed. Only a framing error ends the
+  // datagram.
+  if (!success) {
+    RECV_LOG("Skipping submessage of type %u\n",
+             static_cast<uint8_t>(effectiveHeader.submessageId));
+  }
+  return true;
 }
 
 bool MessageReceiver::processInfoDestinationSubmessage(
