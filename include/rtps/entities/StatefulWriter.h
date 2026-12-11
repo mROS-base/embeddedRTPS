@@ -27,6 +27,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 
 #include "rtps/discovery/QoSCompatibility.h"
 #include "rtps/discovery/StaticPeerDiscovery.h"
+#include "rtps/entities/DeadlineTimer.h"
 #include "rtps/entities/ReaderProxy.h"
 #include "rtps/entities/DurabilityState.h"
 #include "rtps/entities/FragmentationCapability.h"
@@ -85,7 +86,7 @@ public:
   // QoS stats
   uint32_t getDeadlineMissedCount() const override {
     Lock lock{m_mutex};
-    return m_deadlineMissedCount;
+    return m_deadline.missedCount();
   }
   uint32_t getLifespanDropCount() const override {
     Lock lock{m_mutex};
@@ -234,9 +235,7 @@ private:
   uint32_t m_historyDepth = 0;
   uint32_t m_deadlineMs = 0;
   uint32_t m_lastPublishTimeMs = 0;
-  uint32_t m_nextDeadlineTimeMs = 0;
-  bool m_hasDeadlineBaseline = false;
-  uint32_t m_deadlineMissedCount = 0;
+  DeadlineTimer m_deadline;
   void (*m_deadlineMissedCb)(void *) = nullptr;
   void *m_deadlineMissedArg = nullptr;
   uint32_t m_lifespanMs = 0;

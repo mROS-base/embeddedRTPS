@@ -401,8 +401,7 @@ const rtps::CacheChange *StatefulWriterT<NetworkDriver>::newChangeCallback(
     uint32_t now = rtps::getCurrentTimeMs();
     const_cast<CacheChange*>(result)->timestampMs = now;
     m_lastPublishTimeMs = now;
-    m_nextDeadlineTimeMs = m_deadlineMs > 0 ? now + m_deadlineMs : 0;
-    m_hasDeadlineBaseline = m_deadlineMs > 0;
+    m_deadline.onSample(now, m_deadlineMs);
   }
 
   else {
@@ -480,8 +479,7 @@ const rtps::CacheChange *StatefulWriterT<NetworkDriver>::newChange(
     uint32_t now = rtps::getCurrentTimeMs();
     const_cast<CacheChange*>(result)->timestampMs = now;
     m_lastPublishTimeMs = now;
-    m_nextDeadlineTimeMs = m_deadlineMs > 0 ? now + m_deadlineMs : 0;
-    m_hasDeadlineBaseline = m_deadlineMs > 0;
+    m_deadline.onSample(now, m_deadlineMs);
   }
 
   else {
@@ -1306,13 +1304,9 @@ bool StatefulWriterT<NetworkDriver>::checkDeadlineMissed() {
   void *callbackArg = nullptr;
   {
     Lock lock{m_mutex};
-    if (m_deadlineMs == 0 || !m_hasDeadlineBaseline) return false;
-    const uint32_t missed = deadlineMissedPeriods(
-        rtps::getCurrentTimeMs(), m_nextDeadlineTimeMs, m_deadlineMs);
-    if (missed == 0) return false;
-
-    m_deadlineMissedCount += missed;
-    m_nextDeadlineTimeMs += missed * m_deadlineMs;
+    if (!m_deadline.poll(rtps::getCurrentTimeMs(), m_deadlineMs)) {
+      return false;
+    }
     callback = m_deadlineMissedCb;
     callbackArg = m_deadlineMissedArg;
   }

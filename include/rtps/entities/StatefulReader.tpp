@@ -196,9 +196,7 @@ void StatefulReaderT<NetworkDriver>::newChange(
       m_lastReceiveTimeMs = rtps::getCurrentTimeMs();
       m_hasReceiveActivity = true;
       m_hasRepairProbeTime = false;
-      m_nextDeadlineTimeMs =
-          m_deadlineMs > 0 ? m_lastReceiveTimeMs + m_deadlineMs : 0;
-      m_hasDeadlineBaseline = m_deadlineMs > 0;
+      m_deadline.onSample(m_lastReceiveTimeMs, m_deadlineMs);
       ++m_receivedCount;
     }
   }
@@ -539,13 +537,9 @@ bool StatefulReaderT<NetworkDriver>::checkDeadlineMissed() {
   void *callbackArg = nullptr;
   {
     Lock lock{m_mutex};
-    if (m_deadlineMs == 0 || !m_hasDeadlineBaseline) return false;
-    const uint32_t missed = deadlineMissedPeriods(
-        rtps::getCurrentTimeMs(), m_nextDeadlineTimeMs, m_deadlineMs);
-    if (missed == 0) return false;
-
-    m_deadlineMissedCount += missed;
-    m_nextDeadlineTimeMs += missed * m_deadlineMs;
+    if (!m_deadline.poll(rtps::getCurrentTimeMs(), m_deadlineMs)) {
+      return false;
+    }
     callback = m_deadlineMissedCb;
     callbackArg = m_deadlineMissedArg;
   }

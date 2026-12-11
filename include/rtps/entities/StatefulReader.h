@@ -28,6 +28,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "lwip/sys.h"
 #include "rtps/communication/UdpDriver.h"
 #include "rtps/config.h"
+#include "rtps/entities/DeadlineTimer.h"
 #include "rtps/entities/QosTime.h"
 #include "rtps/entities/Reader.h"
 #include "rtps/entities/ReaderSequence.h"
@@ -84,7 +85,7 @@ public:
   // QoS stats
   uint32_t getDeadlineMissedCount() const override {
     Lock lock{m_mutex};
-    return m_deadlineMissedCount;
+    return m_deadline.missedCount();
   }
   bool isWriterAlive() const override;
   uint32_t getReceivedCount() const override {
@@ -146,9 +147,7 @@ private:
   // QoS state
   uint32_t m_deadlineMs = 0;
   uint32_t m_lastReceiveTimeMs = 0;
-  uint32_t m_nextDeadlineTimeMs = 0;
-  bool m_hasDeadlineBaseline = false;
-  uint32_t m_deadlineMissedCount = 0;
+  DeadlineTimer m_deadline;
   uint32_t m_livelinessLeaseMs = 0;
   void (*m_deadlineMissedCb)(void *) = nullptr;
   void *m_deadlineMissedArg = nullptr;
