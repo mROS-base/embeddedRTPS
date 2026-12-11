@@ -29,6 +29,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/messages/MessageFactory.h"
 #include "rtps/messages/ParticipantMessage.h"
 #include "rtps/utils/Log.h"
+#include "rtps/utils/ThreadUtils.h"
 #include "rtps/utils/udpUtils.h"
 #ifdef ESP_PLATFORM
 #include "esp_random.h"
@@ -67,13 +68,21 @@ bool Domain::completeInit() {
   for (auto i = 0; i < m_nextParticipantId; i++) {
     m_participants[i].getSPDPAgent().start();
   }
+  bool monitorStarted = true;
   if (m_initComplete && !m_qosMonitorRunning.exchange(true)) {
     m_qosMonitorActive.store(true, std::memory_order_release);
     m_qosMonitorThread = sys_thread_new(
         "QoSMonitor", qosMonitorJumppad, this, Config::HEARTBEAT_STACKSIZE,
         Config::THREAD_POOL_READER_PRIO);
+    if (!threadCreated(m_qosMonitorThread)) {
+      // No task will ever clear the flags, so stop() must not wait for one.
+      DOMAIN_LOG("Failed starting the QoS monitor\n");
+      m_qosMonitorActive.store(false, std::memory_order_release);
+      m_qosMonitorRunning.store(false);
+      monitorStarted = false;
+    }
   }
-  return m_initComplete;
+  return m_initComplete && monitorStarted;
 }
 
 void Domain::stop() {
@@ -127,6 +136,9 @@ void Domain::qosMonitorLoop() {
 #endif
   }
   m_qosMonitorActive.store(false, std::memory_order_release);
+  // Nothing of this Domain may be touched after the flag is cleared: stop()
+  // returns and the Domain can be destroyed.
+  exitCurrentThread();
 }
 
 void Domain::noteWriterLivelinessLease(uint32_t leaseMs) {

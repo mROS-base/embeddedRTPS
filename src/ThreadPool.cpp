@@ -27,6 +27,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "lwip/tcpip.h"
 #include "rtps/entities/Writer.h"
 #include "rtps/utils/Log.h"
+#include "rtps/utils/ThreadUtils.h"
 #include "rtps/utils/udpUtils.h"
 
 using rtps::ThreadPool;
@@ -82,20 +83,26 @@ bool ThreadPool::startThreads() {
   }
 
   m_running = true;
+  bool allStarted = true;
   for (auto &thread : m_writers) {
-    // TODO ID, err check, waitOnStop
     thread = sys_thread_new("WriterThread", writerThreadFunction, this,
                             Config::THREAD_POOL_WRITER_STACKSIZE,
                             Config::THREAD_POOL_WRITER_PRIO);
+    allStarted = allStarted && threadCreated(thread);
   }
 
   for (auto &thread : m_readers) {
-    // TODO ID, err check, waitOnStop
     thread = sys_thread_new("ReaderThread", readerThreadFunction, this,
                             Config::THREAD_POOL_READER_STACKSIZE,
                             Config::THREAD_POOL_READER_PRIO);
+    allStarted = allStarted && threadCreated(thread);
   }
-  return true;
+  if (!allStarted) {
+    // Wake and end the workers that did start; the caller sees the failure.
+    THREAD_POOL_LOG("Failed starting a worker thread\n");
+    stopThreads();
+  }
+  return allStarted;
 }
 
 void ThreadPool::stopThreads() {
@@ -164,10 +171,12 @@ void ThreadPool::writerThreadFunction(void *arg) {
 
     THREAD_POOL_LOG("nullptr passed to writer function\n");
 
+    exitCurrentThread();
     return;
   }
 
   pool->doWriterWork();
+  exitCurrentThread();
 }
 
 void ThreadPool::doWriterWork() {
@@ -242,9 +251,11 @@ void ThreadPool::readerThreadFunction(void *arg) {
 
     THREAD_POOL_LOG("nullptr passed to reader function\n");
 
+    exitCurrentThread();
     return;
   }
   pool->doReaderWork();
+  exitCurrentThread();
 }
 
 void ThreadPool::doReaderWork() {

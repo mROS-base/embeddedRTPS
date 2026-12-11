@@ -26,6 +26,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/entities/StatefulWriter.h"
 #include "rtps/messages/MessageFactory.h"
 #include "rtps/utils/Log.h"
+#include "rtps/utils/ThreadUtils.h"
 #include "rtps/utils/sysFunctions.h"
 #include <cstring>
 #include <stdio.h>
@@ -107,12 +108,12 @@ bool StatefulWriterT<NetworkDriver>::init(TopicData attributes,
                                        Config::HEARTBEAT_STACKSIZE,
                                        Config::THREAD_POOL_WRITER_PRIO);
   }
-#ifdef OS_IS_FREERTOS
-  if (m_heartbeatThread == nullptr) {
+  if (!threadCreated(m_heartbeatThread)) {
+    // No task will clear m_thread_running, so destruction must not wait.
+    m_running.store(false, std::memory_order_release);
     m_thread_running.store(false, std::memory_order_release);
     return false;
   }
-#endif
 
   m_is_initialized_ = true;
   return true;
@@ -1117,6 +1118,8 @@ void StatefulWriterT<NetworkDriver>::sendHeartBeatLoop() {
     }
   }
   m_thread_running.store(false, std::memory_order_release);
+  // The Writer may be destroyed as soon as the flag is cleared.
+  exitCurrentThread();
 }
 
 template <class NetworkDriver>

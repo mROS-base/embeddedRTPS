@@ -33,6 +33,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/messages/MessageTypes.h"
 #include "rtps/storages/PBufWrapper.h"
 #include "rtps/utils/Log.h"
+#include "rtps/utils/ThreadUtils.h"
 #include "rtps/utils/udpUtils.h"
 
 using rtps::SPDPAgent;
@@ -80,8 +81,12 @@ void SPDPAgent::start() {
     return;
   }
   m_running = true;
-  sys_thread_new("SPDPThread", runBroadcast, this,
-                 Config::SPDP_WRITER_STACKSIZE, Config::SPDP_WRITER_PRIO);
+  if (!threadCreated(sys_thread_new("SPDPThread", runBroadcast, this,
+                                    Config::SPDP_WRITER_STACKSIZE,
+                                    Config::SPDP_WRITER_PRIO))) {
+    printf("[SPDP] failed to start the SPDP thread\n");
+    m_running = false;
+  }
 }
 
 void SPDPAgent::stop() { m_running = false; }
@@ -111,6 +116,7 @@ void SPDPAgent::runBroadcast(void *args) {
       agent.m_cycleHB++;
     }
   }
+  exitCurrentThread();
 }
 
 void SPDPAgent::receiveCallback(void *callee,
