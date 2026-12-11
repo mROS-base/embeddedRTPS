@@ -170,9 +170,13 @@ public:
   }
   // Liveliness: assert that this writer is alive, on the wire as well.
   void assertLiveliness() override;
-  // Lease-driven wire assertion: when half the liveliness lease has passed
-  // since the last one, send a HEARTBEAT to every Reliable matched Reader,
-  // independent of acknowledgement state. Called by the QoS monitor.
+  void sendHeartbeatAfterNextData() override {
+    m_heartbeatAfterNextData.store(true);
+  }
+  // Lease-driven wire assertion: when the assertion period (a quarter of the
+  // liveliness lease) has passed since the last one, send a HEARTBEAT to
+  // every Reliable matched Reader, independent of acknowledgement state.
+  // Called by the QoS monitor.
   void assertLivelinessOnWireIfDue();
 
   bool addNewMatchedReader(const ReaderProxy &newProxy) override;
@@ -215,6 +219,9 @@ private:
   std::array<ReaderProxy, Config::NUM_READER_PROXIES_PER_WRITER>
       m_heartbeatReaders{};
   ThreadPool *mp_threadPool = nullptr;
+  // Set by sendHeartbeatAfterNextData(), cleared by progress() when it sends
+  // that HEARTBEAT after a DATA.
+  std::atomic<bool> m_heartbeatAfterNextData{false};
 
   PacketInfo m_packetInfo;
   NetworkDriver *m_transport;

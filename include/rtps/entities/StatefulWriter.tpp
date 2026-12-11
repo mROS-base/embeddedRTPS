@@ -630,6 +630,11 @@ template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
           m_history.getSeqNumMin(), m_history.getSeqNumMax());
     }
     releaseAcknowledgedChanges();
+    // After the DATA, so a Reader learns the new range only once the sample
+    // is on its way and does not request it again.
+    if (sent && m_heartbeatAfterNextData.exchange(false)) {
+      sendLivelinessHeartbeat();
+    }
     if (scheduleNext &&
         (mp_threadPool == nullptr || !mp_threadPool->addWorkload(this))) {
       continue;

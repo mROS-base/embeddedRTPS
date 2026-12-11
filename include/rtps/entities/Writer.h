@@ -89,6 +89,10 @@ public:
   virtual uint32_t getAckNackDataResponseCount() const { return 0; }
   virtual uint32_t getAckNackDeferredResponseCount() const { return 0; }
   virtual void assertLiveliness() {}
+  // Send a HEARTBEAT with the current history range to the Reliable Readers
+  // right after the next DATA goes out, instead of at the next heartbeat
+  // period. No-op for Best Effort.
+  virtual void sendHeartbeatAfterNextData() {}
   virtual void setTransmissionHeld(bool) = 0;
 
   bool tryMarkRetryQueued() { return m_retryQueueClaim.tryClaim(); }
