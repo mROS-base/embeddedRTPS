@@ -199,27 +199,25 @@ void SPDPAgent::processProxyData() {
     return; // Already in our list
   }
 
-  if (mp_participant->addNewRemoteParticipant(m_proxyDataBuffer)) {
-    const bool reachable = addProxiesForBuiltInEndpoints();
+  if (!mp_participant->addNewRemoteParticipant(m_proxyDataBuffer)) {
+    // The participant table is full. Drop the announcement: the remote
+    // participant announces again every resend period and is added once
+    // lease expiry frees a slot. Spinning here would hold the SPDP lock
+    // forever and stop both discovery and lease expiry.
+    SPDP_LOG("Failed to add new participant, table full\n");
+    return;
+  }
+  const bool reachable = addProxiesForBuiltInEndpoints();
 #if RTPS_STATIC_PEER_DISCOVERY
-    updateSedpEndpointProxies(reachable);
+  updateSedpEndpointProxies(reachable);
 #else
-    (void)reachable;
+  (void)reachable;
 #endif
-    mp_participant->tryMatchDiscoveredEndpoints();
-    m_buildInEndpoints.spdpWriter->setAllChangesToUnsent();
+  mp_participant->tryMatchDiscoveredEndpoints();
+  m_buildInEndpoints.spdpWriter->setAllChangesToUnsent();
 #if SPDP_VERBOSE && RTPS_GLOBAL_VERBOSE
-    SPDP_LOG("Added new participant with guid: ");
-    printGuidPrefix(m_proxyDataBuffer.m_guid.prefix);
-  } else {
-    SPDP_LOG("Failed to add new participant");
-  }
-#else
-  } else {
-    while (1) {
-      SPDP_LOG("failed to add remote participant");
-    }
-  }
+  SPDP_LOG("Added new participant with guid: ");
+  printGuidPrefix(m_proxyDataBuffer.m_guid.prefix);
 #endif
 }
 
