@@ -150,6 +150,10 @@ private:
   static void receiveJumppad(void *callee, const PacketInfo &packet);
   static void qosMonitorJumppad(void *callee);
   void qosMonitorLoop();
+  bool startQosMonitor();
+  // Stops the SPDP tasks, the QoS monitor and the thread pool workers and
+  // returns after they have exited.
+  void stopStartedTasks();
 
 public:
   // Performance monitoring

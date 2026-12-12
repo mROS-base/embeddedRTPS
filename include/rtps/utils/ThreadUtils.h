@@ -11,7 +11,24 @@
 #include "freertos/task.h"
 #endif
 
+#include <atomic>
+#include <cstdint>
+
 namespace rtps {
+
+// Sleep between checks while waiting for a task to end. At least one tick of
+// a 100 Hz FreeRTOS tick: shorter sleeps can round to zero ticks and not
+// yield, so a waiting task with a higher priority would starve the one it
+// waits for.
+constexpr uint32_t THREAD_EXIT_POLL_MS = 10;
+
+// Waits until a task has cleared its active flag as its last access to the
+// object that owns the flag (lwIP has no join).
+inline void waitForThreadExit(const std::atomic<bool> &active) {
+  while (active.load(std::memory_order_acquire)) {
+    sys_msleep(THREAD_EXIT_POLL_MS);
+  }
+}
 
 // sys_thread_new() reports a failed task creation with a null handle.
 inline bool threadCreated(sys_thread_t thread) {

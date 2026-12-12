@@ -41,12 +41,23 @@ using rtps::SMElement::BuildInEndpointSet;
 using rtps::SMElement::ParameterId;
 
 SPDPAgent::~SPDPAgent() {
+  stop();
   if (initialized) {
     sys_mutex_free(&m_mutex);
+  }
+  if (m_wakeSemValid) {
+    sys_sem_free(&m_wakeSem);
   }
 }
 
 bool SPDPAgent::init(Participant &participant, BuiltInEndpoints &endpoints) {
+  if (!m_wakeSemValid) {
+    if (sys_sem_new(&m_wakeSem, 0) != ERR_OK) {
+      SPDP_LOG("Could not alloc semaphore");
+      return false;
+    }
+    m_wakeSemValid = true;
+  }
   if (!initialized && sys_mutex_new(&m_mutex) != ERR_OK) {
     SPDP_LOG("Could not alloc mutex");
     return false;
@@ -78,33 +89,49 @@ bool SPDPAgent::init(Participant &participant, BuiltInEndpoints &endpoints) {
 }
 
 bool SPDPAgent::start() {
-  if (m_running) {
-    return true;
+  if (!initialized || m_running) {
+    return m_running;
   }
+  m_taskActive.store(true, std::memory_order_release);
   m_running = true;
   if (!threadCreated(sys_thread_new("SPDPThread", runBroadcast, this,
                                     Config::SPDP_WRITER_STACKSIZE,
                                     Config::SPDP_WRITER_PRIO))) {
     printf("[SPDP] failed to start the SPDP thread\n");
+    // No task will ever clear the flags, so stop() must not wait for one.
     m_running = false;
+    m_taskActive.store(false, std::memory_order_release);
     return false;
   }
   return true;
 }
 
-void SPDPAgent::stop() { m_running = false; }
+void SPDPAgent::stop() {
+  if (!m_running.exchange(false)) {
+    waitForThreadExit(m_taskActive);
+    return;
+  }
+  sys_sem_signal(&m_wakeSem);
+  // The task may be sending an announcement or checking leases: wait until it
+  // has left its loop.
+  waitForThreadExit(m_taskActive);
+  // If the task's wait had already timed out, the signal is still pending and
+  // would cut the first wait of a later start() short.
+  while (sys_arch_sem_wait(&m_wakeSem, 1) != SYS_ARCH_TIMEOUT) {
+  }
+}
 
 void SPDPAgent::runBroadcast(void *args) {
   SPDPAgent &agent = *static_cast<SPDPAgent *>(args);
   const DataSize_t size = ucdr_buffer_length(&agent.m_microbuffer);
   agent.m_buildInEndpoints.spdpWriter->newChange(
       ChangeKind_t::ALIVE, agent.m_microbuffer.init, size);
-  while (agent.m_running) {
-#ifdef OS_IS_FREERTOS
-    vTaskDelay(pdMS_TO_TICKS(Config::SPDP_RESEND_PERIOD_MS));
-#else
-    sys_msleep(Config::SPDP_RESEND_PERIOD_MS);
-#endif
+  while (true) {
+    // Wait for the resend period, or less when stop() signals.
+    sys_arch_sem_wait(&agent.m_wakeSem, Config::SPDP_RESEND_PERIOD_MS);
+    if (!agent.m_running) {
+      break;
+    }
     agent.m_buildInEndpoints.spdpWriter->setAllChangesToUnsent();
 #if RTPS_STATIC_PEER_DISCOVERY
     // Repeat the unicast announcement: if the first one was lost or the peer
@@ -122,6 +149,9 @@ void SPDPAgent::runBroadcast(void *args) {
       agent.m_cycleHB++;
     }
   }
+  agent.m_taskActive.store(false, std::memory_order_release);
+  // Nothing of the agent may be touched after the flag is cleared: stop()
+  // returns and the endpoints can be destroyed.
   exitCurrentThread();
 }
 

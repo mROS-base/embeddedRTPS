@@ -26,6 +26,8 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #define RTPS_SPDP_H
 
 #include "lwip/sys.h"
+
+#include <atomic>
 #include "rtps/common/types.h"
 #include "rtps/config.h"
 #include "rtps/discovery/StaticPeerDiscovery.h"
@@ -54,16 +56,25 @@ class ReaderCacheChange;
 class SPDPAgent {
 public:
   ~SPDPAgent();
-  // False if the mutex could not be created. May be called again after that.
+  // False if the mutex or semaphore could not be created. May be called again
+  // after that.
   bool init(Participant &participant, BuiltInEndpoints &endpoints);
   // False if the announcement task could not be created.
   bool start();
+  // Returns after the announcement task has exited, so the caller may destroy
+  // the endpoints it uses. Not for concurrent calls from several tasks.
   void stop();
 
 private:
   Participant *mp_participant = nullptr;
   BuiltInEndpoints m_buildInEndpoints;
-  bool m_running = false;
+  std::atomic<bool> m_running{false};
+  // Set before the task is created and cleared by the task as its last access
+  // to this agent; stop() waits for it (lwIP has no join).
+  std::atomic<bool> m_taskActive{false};
+  // Signalled by stop() to end the wait between announcements early.
+  sys_sem_t m_wakeSem;
+  bool m_wakeSemValid = false;
   std::array<uint8_t, 400> m_outputBuffer{}; // TODO check required size
   std::array<uint8_t, 400> m_inputBuffer{};
   ParticipantProxyData m_proxyDataBuffer{};

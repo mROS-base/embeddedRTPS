@@ -82,54 +82,69 @@ Domain::Domain()
 Domain::~Domain() { stop(); }
 
 bool Domain::completeInit() {
-  m_initComplete = m_threadPool.startThreads();
-
-  if (!m_initComplete) {
-    DOMAIN_LOG("Failed starting threads\n");
+  if (m_initComplete) {
+    return true;
   }
-
-  // Without its SPDP task a participant is never discovered, so a failed
-  // start fails the initialization.
-  bool spdpStarted = true;
+  // The Domain counts as initialized only when every task it needs runs. A
+  // failed attempt stops the tasks it started, so it leaves nothing running
+  // and may be repeated.
+  if (!m_threadPool.startThreads()) {
+    // startThreads() has already stopped the workers it started.
+    DOMAIN_LOG("Failed starting threads\n");
+    return false;
+  }
+  // Without its SPDP task a participant is never discovered.
   for (auto i = 0; i < m_nextParticipantId; i++) {
     if (!m_participants[i].getSPDPAgent().start()) {
       DOMAIN_LOG("Failed starting SPDP\n");
-      spdpStarted = false;
+      stopStartedTasks();
+      return false;
     }
   }
-  if (!spdpStarted) {
-    // Do not leave the other participants announcing a Domain that failed.
-    for (auto i = 0; i < m_nextParticipantId; i++) {
-      m_participants[i].getSPDPAgent().stop();
-    }
+  if (!startQosMonitor()) {
+    DOMAIN_LOG("Failed starting the QoS monitor\n");
+    stopStartedTasks();
+    return false;
   }
-  bool monitorStarted = true;
-  if (m_initComplete && !m_qosMonitorRunning.exchange(true)) {
-    m_qosMonitorActive.store(true, std::memory_order_release);
-    m_qosMonitorThread = sys_thread_new(
-        "QoSMonitor", qosMonitorJumppad, this, Config::HEARTBEAT_STACKSIZE,
-        Config::THREAD_POOL_READER_PRIO);
-    if (!threadCreated(m_qosMonitorThread)) {
-      // No task will ever clear the flags, so stop() must not wait for one.
-      DOMAIN_LOG("Failed starting the QoS monitor\n");
-      m_qosMonitorActive.store(false, std::memory_order_release);
-      m_qosMonitorRunning.store(false);
-      monitorStarted = false;
-    }
-  }
-  return m_initComplete && spdpStarted && monitorStarted;
+  m_initComplete = true;
+  return true;
 }
 
-void Domain::stop() {
+bool Domain::startQosMonitor() {
+  if (m_qosMonitorRunning.exchange(true)) {
+    return true;
+  }
+  m_qosMonitorActive.store(true, std::memory_order_release);
+  m_qosMonitorThread = sys_thread_new(
+      "QoSMonitor", qosMonitorJumppad, this, Config::HEARTBEAT_STACKSIZE,
+      Config::THREAD_POOL_READER_PRIO);
+  if (!threadCreated(m_qosMonitorThread)) {
+    // No task will ever clear the flags, so stop() must not wait for one.
+    m_qosMonitorActive.store(false, std::memory_order_release);
+    m_qosMonitorRunning.store(false);
+    return false;
+  }
+  return true;
+}
+
+void Domain::stopStartedTasks() {
+  // SPDP first: its task hands announcements to the writer threads.
+  for (auto i = 0; i < m_nextParticipantId; i++) {
+    m_participants[i].getSPDPAgent().stop();
+  }
   if (m_qosMonitorRunning.exchange(false)) {
     // The monitor may be sleeping, waiting for an endpoint mutex or running an
     // application callback. Wait until it has left the loop before the caller
     // (for example ~Domain) destroys the endpoints it visits.
-    while (m_qosMonitorActive.load(std::memory_order_acquire)) {
-      sys_msleep(1);
-    }
+    waitForThreadExit(m_qosMonitorActive);
   }
   m_threadPool.stopThreads();
+}
+
+void Domain::stop() {
+  stopStartedTasks();
+  // completeInit() may start the tasks again.
+  m_initComplete = false;
 }
 
 void Domain::publishMonitoredEndpoints() {

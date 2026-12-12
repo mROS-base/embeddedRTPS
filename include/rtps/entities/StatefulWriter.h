@@ -204,8 +204,6 @@ public:
 private:
   const CacheChange *addChange(ChangeKind_t kind, const uint8_t *data,
                                DataSize_t size, bool heartbeatAfterData);
-  // Wait between checks for the heartbeat task to end.
-  static constexpr uint32_t THREAD_EXIT_POLL_MS = 10;
   mutable sys_mutex_t m_mutex;
   // Reader snapshots are copied under m_mutex and used after it is released.
   // They live in the Writer, not on the calling task's stack: a snapshot of
