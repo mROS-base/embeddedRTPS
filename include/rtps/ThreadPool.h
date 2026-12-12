@@ -33,14 +33,30 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/storages/ThreadSafeCircularBuffer.h"
 
 #include <array>
+#include <atomic>
 
 namespace rtps {
 
 class Writer;
 
 class ThreadPool {
+  // MessageReceiver owns one bounded DATA_FRAG reassembler and exposes a
+  // completed slot only for the duration of synchronous Reader callbacks.
+  // Parallel receive workers would require an explicit receiver/reassembly
+  // lock or an owning completed-sample copy.
+  static_assert(Config::THREAD_POOL_NUM_READERS == 1,
+                "MessageReceiver requires exactly one receive worker");
+
 public:
   using receiveJumppad_fp = void (*)(void *callee, const PacketInfo &packet);
+
+  // Performance monitoring statistics
+  struct RxStats {
+    uint32_t packetsReceived = 0;
+    uint32_t packetsDropped = 0;
+    uint32_t queueDepthMax = 0;
+    uint32_t chainedPbufs = 0;
+  };
 
   ThreadPool(receiveJumppad_fp receiveCallback, void *callee);
 
@@ -51,15 +67,26 @@ public:
 
   void clearQueues();
   bool addWorkload(Writer *workload);
+  bool addRetryWorkload(Writer *workload);
   bool addNewPacket(PacketInfo &&packet);
 
   static void readCallback(void *arg, udp_pcb *pcb, pbuf *p,
                            const ip_addr_t *addr, Ip4Port_t port);
 
+  // Get performance statistics. The lwIP receive callback updates the
+  // counters concurrently, so readers get a snapshot by value.
+  RxStats getRxStats() const;
+  void resetRxStats();
+  void printRxStats() const;
+
 private:
   receiveJumppad_fp m_receiveJumppad;
   void *m_callee;
-  bool m_running = false;
+  std::atomic<bool> m_running{false}; // read by the workers
+  // Workers that were started and have not left their loop yet.
+  std::atomic<uint32_t> m_liveWorkers{0};
+  // Packets in the incoming queue, for RxStats::queueDepthMax.
+  std::atomic<uint32_t> m_incomingDepth{0};
   std::array<sys_thread_t, Config::THREAD_POOL_NUM_WRITERS> m_writers;
   std::array<sys_thread_t, Config::THREAD_POOL_NUM_READERS> m_readers;
 
@@ -68,9 +95,22 @@ private:
 
   ThreadSafeCircularBuffer<Writer *, Config::THREAD_POOL_WORKLOAD_QUEUE_LENGTH>
       m_queueOutgoing;
+  ThreadSafeCircularBuffer<Writer *, Config::THREAD_POOL_RETRY_QUEUE_LENGTH>
+      m_queueRetry;
   ThreadSafeCircularBuffer<PacketInfo,
                            Config::THREAD_POOL_WORKLOAD_QUEUE_LENGTH>
       m_queueIncoming;
+
+  // Performance monitoring counters, written by the lwIP receive callback and
+  // read or reset by application threads. Each counter is independent, so
+  // relaxed atomics are enough.
+  struct RxCounters {
+    std::atomic<uint32_t> packetsReceived{0};
+    std::atomic<uint32_t> packetsDropped{0};
+    std::atomic<uint32_t> queueDepthMax{0};
+    std::atomic<uint32_t> chainedPbufs{0};
+  };
+  RxCounters m_rxStats;
 
   static void writerThreadFunction(void *arg);
   static void readerThreadFunction(void *arg);

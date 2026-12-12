@@ -27,6 +27,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 
 #include "rtps/discovery/BuiltInEndpoints.h"
 #include "rtps/discovery/TopicData.h"
+#include "rtps/utils/Lock.h"
 
 namespace rtps {
 
@@ -37,24 +38,48 @@ class Reader;
 
 class SEDPAgent {
 public:
-  void init(Participant &part, const BuiltInEndpoints &endpoints);
-  void addWriter(Writer &writer);
-  void addReader(Reader &reader);
+  ~SEDPAgent();
+  // False if the mutex could not be created. May be called again after that.
+  bool init(Participant &part, const BuiltInEndpoints &endpoints);
+  // Announce a local endpoint and match it. False when the announcement could
+  // not be serialized or queued; then nothing is matched.
+  bool addWriter(Writer &writer);
+  bool addReader(Reader &reader);
+  // The steps of addWriter()/addReader(), for callers holding the SEDP lock
+  // (inside runExclusive()).
+  bool announceWriterLocked(const Writer &writer);
+  bool announceReaderLocked(const Reader &reader);
+  void tryMatchUnmatchedEndpointsLocked();
   void registerOnNewPublisherMatchedCallback(void (*callback)(void *arg),
                                              void *args);
   void registerOnNewSubscriberMatchedCallback(void (*callback)(void *arg),
                                               void *args);
   void removeUnmatchedEntitiesOfParticipant(const GuidPrefix_t &guidPrefix);
+  // Only with the SEDP lock held, inside runExclusive().
+  void removeUnmatchedEntitiesOfParticipantLocked(
+      const GuidPrefix_t &guidPrefix);
+  // Runs fn with the SEDP lock held: no announcement is processed and no
+  // endpoint is matched until fn returns. Lock order: SPDP, SEDP, Participant.
+  template <class Fn> auto runExclusive(Fn fn) -> decltype(fn()) {
+    Lock lock{m_mutex};
+    return fn();
+  }
+  // Legacy names: these now report the bounded discovered-endpoint
+  // registries, which intentionally retain endpoints after matching.
   uint32_t getNumRemoteUnmatchedReaders();
   uint32_t getNumRemoteUnmatchedWriters();
+  void tryMatchUnmatchedEndpoints();
 
 protected: // For testing purposes
   void onNewPublisher(const TopicData &writerData);
   void onNewSubscriber(const TopicData &writerData);
 
 private:
+  bool announceEndpointLocked(Writer *sedpWriter, const TopicData &attributes,
+                              const char *operation);
   Participant *m_part;
   sys_mutex_t m_mutex;
+  bool m_mutexCreated = false;
   uint8_t m_buffer[600]; // TODO check size, currently changed from 300 to 600
                          // (FastDDS gives too many options)
   BuiltInEndpoints m_endpoints;
@@ -66,13 +91,11 @@ private:
    */
   MemoryPool<TopicDataCompressed, Config::MAX_NUM_UNMATCHED_REMOTE_WRITERS>
       m_unmatchedRemoteWriters;
-  size_t m_numUnmatchedRemoteWriters = 0;
   MemoryPool<TopicDataCompressed, Config::MAX_NUM_UNMATCHED_REMOTE_READERS>
       m_unmatchedRemoteReaders;
-  size_t m_numMatchedRemoteReaders = 0;
 
-  void tryMatchUnmatchedEndpoints();
   void addUnmatchedRemoteWriter(const TopicData &writerData);
+  bool removeDisposedEndpoint(const ReaderCacheChange &change, bool isWriter);
   void addUnmatchedRemoteReader(const TopicData &readerData);
 
   void (*mfp_onNewPublisherCallback)(void *arg) = nullptr;

@@ -49,6 +49,9 @@ bool TopicData::readFromUcdrBuffer(ucdrBuffer &buffer) {
 
     switch (pid) {
     case ParameterId::PID_ENDPOINT_GUID:
+      if (length != sizeof(GuidPrefix_t::id) + 4) {
+        return false;
+      }
       ucdr_deserialize_array_uint8_t(&buffer, endpointGuid.prefix.id.data(),
                                      endpointGuid.prefix.id.size());
       ucdr_deserialize_array_uint8_t(&buffer,
@@ -58,32 +61,119 @@ bool TopicData::readFromUcdrBuffer(ucdrBuffer &buffer) {
                                             &endpointGuid.entityId.entityKind));
       break;
     case ParameterId::PID_RELIABILITY:
-      ucdr_deserialize_uint32_t(&buffer,
-                                reinterpret_cast<uint32_t *>(&reliabilityKind));
+      if (length != 12 ||
+          !ucdr_deserialize_uint32_t(
+              &buffer, reinterpret_cast<uint32_t *>(&reliabilityKind))) {
+        return false;
+      }
       buffer.iterator += 8;
-      // TODO Skip 8 bytes. don't know what they are yet
+      buffer.last_data_size = 1;
+      break;
+    case ParameterId::PID_DURABILITY:
+      if (length != 4 ||
+          !ucdr_deserialize_uint32_t(
+              &buffer, reinterpret_cast<uint32_t *>(&durabilityKind))) {
+        return false;
+      }
+      break;
+    case ParameterId::PID_HISTORY:
+      if (length != 8 ||
+          !ucdr_deserialize_uint32_t(&buffer, &historyKind) ||
+          !ucdr_deserialize_uint32_t(&buffer, &historyDepth)) {
+        return false;
+      }
+      break;
+    case ParameterId::PID_RESOURCE_LIMITS: {
+      int32_t wireMaxSamples;
+      int32_t ignored;
+      if (length != 12 ||
+          !ucdr_deserialize_int32_t(&buffer, &wireMaxSamples) ||
+          !ucdr_deserialize_int32_t(&buffer, &ignored) ||
+          !ucdr_deserialize_int32_t(&buffer, &ignored)) {
+        return false;
+      }
+      if (wireMaxSamples == -1) {
+        maxSamples = 0; // mros2 local convention: no additional limit
+      } else if (wireMaxSamples > 0) {
+        maxSamples = static_cast<uint32_t>(wireMaxSamples);
+      } else {
+        return false;
+      }
+      break;
+    }
+    case ParameterId::PID_DEADLINE:
+      if (length != 8 ||
+          !ucdr_deserialize_uint32_t(&buffer, &deadlineSec) ||
+          !ucdr_deserialize_uint32_t(&buffer, &deadlineFraction)) {
+        return false;
+      }
+      break;
+    case ParameterId::PID_LIFESPAN:
+      if (length != 8 ||
+          !ucdr_deserialize_uint32_t(&buffer, &lifespanSec) ||
+          !ucdr_deserialize_uint32_t(&buffer, &lifespanFraction)) {
+        return false;
+      }
+      break;
+    case ParameterId::PID_LIVELINESS:
+      if (length != 12) {
+        return false;
+      }
+      if (!ucdr_deserialize_uint32_t(&buffer, &livelinessKind) ||
+          !ucdr_deserialize_uint32_t(&buffer, &livelinessSec) ||
+          !ucdr_deserialize_uint32_t(&buffer, &livelinessFraction)) {
+        return false;
+      }
       break;
     case ParameterId::PID_SENTINEL:
-      return true;
-    case ParameterId::PID_TOPIC_NAME:
+      return length == 0;
+    case ParameterId::PID_TOPIC_NAME: {
       uint32_t topicNameLength;
-      ucdr_deserialize_uint32_t(&buffer, &topicNameLength);
-      ucdr_deserialize_array_char(&buffer, topicName, topicNameLength);
+      if (length < 4 ||
+          !ucdr_deserialize_uint32_t(&buffer, &topicNameLength) ||
+          topicNameLength == 0 ||
+          topicNameLength > Config::MAX_TOPICNAME_LENGTH ||
+          topicNameLength > static_cast<uint32_t>(length - 4) ||
+          !ucdr_deserialize_array_char(&buffer, topicName, topicNameLength) ||
+          topicName[topicNameLength - 1] != '\0') {
+        return false;
+      }
+      const uint32_t padding = length - 4 - topicNameLength;
+      buffer.iterator += padding;
+      buffer.last_data_size = 1;
       break;
-    case ParameterId::PID_TYPE_NAME:
+    }
+    case ParameterId::PID_TYPE_NAME: {
       uint32_t typeNameLength;
-      ucdr_deserialize_uint32_t(&buffer, &typeNameLength);
-      ucdr_deserialize_array_char(&buffer, typeName, typeNameLength);
+      if (length < 4 ||
+          !ucdr_deserialize_uint32_t(&buffer, &typeNameLength) ||
+          typeNameLength == 0 ||
+          typeNameLength > Config::MAX_TYPENAME_LENGTH ||
+          typeNameLength > static_cast<uint32_t>(length - 4) ||
+          !ucdr_deserialize_array_char(&buffer, typeName, typeNameLength) ||
+          typeName[typeNameLength - 1] != '\0') {
+        return false;
+      }
+      const uint32_t padding = length - 4 - typeNameLength;
+      buffer.iterator += padding;
+      buffer.last_data_size = 1;
       break;
+    }
     case ParameterId::PID_UNICAST_LOCATOR:
-      uLoc.readFromUcdrBuffer(buffer);
+      if (length != sizeof(FullLengthLocator) ||
+          !uLoc.readFromUcdrBuffer(buffer)) {
+        return false;
+      }
       if (uLoc.kind == LocatorKind_t::LOCATOR_KIND_UDPv4 &&
           uLoc.isSameSubnet()) {
         unicastLocator = uLoc;
       }
       break;
     case ParameterId::PID_MULTICAST_LOCATOR:
-      multicastLocator.readFromUcdrBuffer(buffer);
+      if (length != sizeof(FullLengthLocator) ||
+          !multicastLocator.readFromUcdrBuffer(buffer)) {
+        return false;
+      }
       break;
     default:
       buffer.iterator += length;
@@ -98,7 +188,6 @@ bool TopicData::readFromUcdrBuffer(ucdrBuffer &buffer) {
 }
 
 bool TopicData::serializeIntoUcdrBuffer(ucdrBuffer &buffer) const {
-  // TODO Check if buffer length is sufficient
   const uint16_t guidSize = sizeof(GuidPrefix_t::id) + 4;
 
 #if SUPPRESS_UNICAST
@@ -181,10 +270,45 @@ bool TopicData::serializeIntoUcdrBuffer(ucdrBuffer &buffer) const {
   ucdr_serialize_uint16_t(&buffer, sizeof(DurabilityKind_t));
   ucdr_serialize_uint32_t(&buffer, static_cast<uint32_t>(durabilityKind));
 
+  // PID_DEADLINE - use the actual QoS value.
+  ucdr_serialize_uint16_t(&buffer, ParameterId::PID_DEADLINE);
+  ucdr_serialize_uint16_t(&buffer, 8);
+  ucdr_serialize_uint32_t(&buffer, deadlineSec);
+  ucdr_serialize_uint32_t(&buffer, deadlineFraction);
+
+  // PID_LIFESPAN
+  ucdr_serialize_uint16_t(&buffer, ParameterId::PID_LIFESPAN);
+  ucdr_serialize_uint16_t(&buffer, 8);
+  ucdr_serialize_uint32_t(&buffer, lifespanSec);
+  ucdr_serialize_uint32_t(&buffer, lifespanFraction);
+
+  // PID_LIVELINESS - lease duration
+  ucdr_serialize_uint16_t(&buffer, ParameterId::PID_LIVELINESS);
+  ucdr_serialize_uint16_t(&buffer, 12);      // kind(4) + duration(8)
+  ucdr_serialize_uint32_t(&buffer, livelinessKind);
+  ucdr_serialize_uint32_t(&buffer, livelinessSec);
+  ucdr_serialize_uint32_t(&buffer, livelinessFraction);
+
+  // PID_HISTORY - kind + depth
+  ucdr_serialize_uint16_t(&buffer, ParameterId::PID_HISTORY);
+  ucdr_serialize_uint16_t(&buffer, 8);
+  ucdr_serialize_uint32_t(&buffer, historyKind);
+  ucdr_serialize_uint32_t(&buffer, historyDepth);
+
+  // PID_RESOURCE_LIMITS - DDS standard fields are sample/instance counts.
+  // This project also tracks maxBytes locally; maxBytes is not represented by
+  // this standard PID and remains an ESP32-local limit.
+  ucdr_serialize_uint16_t(&buffer, ParameterId::PID_RESOURCE_LIMITS);
+  ucdr_serialize_uint16_t(&buffer, 12);
+  ucdr_serialize_int32_t(
+      &buffer, maxSamples == 0 ? -1 : static_cast<int32_t>(maxSamples));
+  ucdr_serialize_int32_t(&buffer, -1);
+  ucdr_serialize_int32_t(&buffer, -1);
+
   ucdr_serialize_uint16_t(&buffer, ParameterId::PID_SENTINEL);
   ucdr_serialize_uint16_t(&buffer, 0);
 
-  return true;
+  return !ucdr_buffer_has_error(&buffer);
 }
 
 bool TopicDataCompressed::matchesTopicOf(const TopicData &other) const {

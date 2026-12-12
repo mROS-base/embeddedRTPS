@@ -39,6 +39,21 @@ namespace rtps {
 typedef uint16_t Ip4Port_t;
 typedef uint16_t DataSize_t;
 typedef uint32_t FragDataSize_t;
+// Receive side: bound for incoming DATA_FRAG reassembly. Every Reader keeps a
+// buffer of this size, so it stays small. A fragmented sample larger than
+// this is dropped on receive (it is never partly delivered); unfragmented
+// DATA is not affected.
+inline constexpr FragDataSize_t MAX_FRAGMENTED_SAMPLE_SIZE = 4096;
+inline constexpr uint32_t MAX_FRAGMENTS_PER_SAMPLE = 128;
+// Send side: outgoing DATA_FRAG is streamed from the serializer callback and
+// needs no sample-sized buffer, so its bound is independent of the receive
+// bound. The default keeps the previous unbounded behaviour; a profile can
+// lower it by defining RTPS_MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE.
+#ifndef RTPS_MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE
+#define RTPS_MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE UINT32_MAX
+#endif
+inline constexpr FragDataSize_t MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE =
+    RTPS_MAX_OUTGOING_FRAGMENTED_SAMPLE_SIZE;
 typedef int8_t ParticipantId_t; // With UDP only 120 possible
 
 enum class EntityKind_t : uint8_t {
@@ -105,6 +120,12 @@ struct EntityId_t {
   bool operator!=(const EntityId_t &other) const { return !(*this == other); }
 };
 
+// Built-in entities (SPDP, SEDP, ParticipantMessage) have both top bits of
+// their kind set (DDSI-RTPS 9.3.1.2).
+inline bool isBuiltinEntity(const EntityId_t &id) {
+  return (static_cast<uint8_t>(id.entityKind) & 0xc0) == 0xc0;
+}
+
 struct Guid_t {
   GuidPrefix_t prefix;
   EntityId_t entityId;
@@ -164,8 +185,10 @@ struct SequenceNumber_t {
   }
 
   SequenceNumber_t &operator++() {
-    ++low;
-    if (low == 0) {
+    if (low != UINT32_MAX) {
+      ++low;
+    } else if (high < INT32_MAX) {
+      low = 0;
       ++high;
     }
     return *this;
@@ -178,7 +201,16 @@ struct SequenceNumber_t {
   }
 };
 
-const uint32_t SNS_NUM_BITS = 32;
+// RTPS SequenceNumberSet bitmaps may cover up to 256 sequence numbers, and
+// peers such as Fast DDS request more than 32 missing samples at once.
+const uint32_t SNS_NUM_BITS = 256;
+
+inline constexpr uint32_t sequenceNumberSetBitmapWords(uint32_t numBits) {
+  return numBits == 0 || numBits > SNS_NUM_BITS
+             ? 0
+             : (numBits / 32U) + (numBits % 32U != 0U ? 1U : 0U);
+}
+
 struct SequenceNumberSet {
 
   SequenceNumberSet() = default;
@@ -188,16 +220,16 @@ struct SequenceNumberSet {
   SequenceNumber_t base = {0, 0};
   // Cannot be static because of packed
   uint32_t numBits = SNS_NUM_BITS;
-  std::array<uint32_t, 1> bitMap{};
+  std::array<uint32_t, SNS_NUM_BITS / 32> bitMap{};
 
   // We only need 1 byte because atm we don't store packets.
   bool isSet(uint32_t bit) const {
     if (bit >= SNS_NUM_BITS) {
-      return true;
+      return false;
     }
     const auto bucket = static_cast<uint8_t>(bit / 32);
     const auto pos = static_cast<uint8_t>(bit % 32);
-    return (bitMap[bucket] & (1 << (31 - pos))) != 0;
+    return (bitMap[bucket] & (uint32_t{1} << (31 - pos))) != 0;
   }
 };
 

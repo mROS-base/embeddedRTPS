@@ -40,7 +40,7 @@ const uint8_t numBytesUntilEndOfLength =
     4; // The first bytes incl. submessagelength don't count
 
 template <class Buffer>
-void addHeader(Buffer &buffer, const GuidPrefix_t &guidPrefix) {
+bool addHeader(Buffer &buffer, const GuidPrefix_t &guidPrefix) {
 
   Header header;
   header.protocolName = PROTOCOL_TYPE;
@@ -48,7 +48,7 @@ void addHeader(Buffer &buffer, const GuidPrefix_t &guidPrefix) {
   header.vendorId = Config::VENDOR_ID;
   header.guidPrefix = guidPrefix;
 
-  serializeMessage(buffer, header);
+  return serializeMessage(buffer, header);
 }
 
 template <class Buffer>
@@ -69,7 +69,7 @@ bool addSubMessageInfoDST(Buffer &buffer, GuidPrefix_t &dst) {
 }
 
 template <class Buffer>
-void addSubMessageTimeStamp(Buffer &buffer, bool setInvalid = false) {
+bool addSubMessageTimeStamp(Buffer &buffer, bool setInvalid = false) {
   SubmessageHeader header;
   header.submessageId = SubmessageKind::INFO_TS;
 
@@ -86,25 +86,46 @@ void addSubMessageTimeStamp(Buffer &buffer, bool setInvalid = false) {
     header.octetsToNextHeader = sizeof(Time_t);
   }
 
-  serializeMessage(buffer, header);
+  if (!serializeMessage(buffer, header)) {
+    return false;
+  }
 
   if (!setInvalid) {
-    buffer.reserve(header.octetsToNextHeader);
+    if (!buffer.reserve(header.octetsToNextHeader)) {
+      return false;
+    }
     Time_t now = getCurrentTimeStamp();
-    buffer.append(reinterpret_cast<uint8_t *>(&now.seconds),
-                  sizeof(Time_t::seconds));
-    buffer.append(reinterpret_cast<uint8_t *>(&now.fraction),
-                  sizeof(Time_t::fraction));
+    return buffer.append(reinterpret_cast<uint8_t *>(&now.seconds),
+                         sizeof(Time_t::seconds)) &&
+           buffer.append(reinterpret_cast<uint8_t *>(&now.fraction),
+                         sizeof(Time_t::fraction));
   }
+  return true;
 }
 
 template <class Buffer>
-void addSubMessageDataFrag(Buffer &buffer, const Buffer &filledPayload,
+bool addSubMessageDataFrag(Buffer &buffer, const Buffer &filledPayload,
                        bool containsInlineQos, const SequenceNumber_t &SN,
                        uint32_t fragStartingNumber,
                        uint16_t fragSize,
                        uint32_t sampleSize,
                        const EntityId_t &writerID, const EntityId_t &readerID) {
+  const uint64_t payloadSize =
+      static_cast<uint64_t>(filledPayload.spaceUsed());
+  const uint64_t fragmentOffset =
+      fragStartingNumber == 0
+          ? UINT64_MAX
+          : static_cast<uint64_t>(fragStartingNumber - 1U) * fragSize;
+  if (containsInlineQos || !filledPayload.isValid() || payloadSize == 0 ||
+      fragStartingNumber == 0 || fragSize == 0 || sampleSize == 0 ||
+      fragmentOffset >= sampleSize ||
+      payloadSize !=
+          ((sampleSize - fragmentOffset) < fragSize
+               ? sampleSize - fragmentOffset
+               : fragSize)) {
+    return false;
+  }
+
   SubmessageDataFrag msg;
   msg.header.submessageId = SubmessageKind::DATA_FRAG;
 #if IS_LITTLE_ENDIAN
@@ -114,10 +135,6 @@ void addSubMessageDataFrag(Buffer &buffer, const Buffer &filledPayload,
 #endif
 
   msg.header.octetsToNextHeader = 0;
-
-  if (containsInlineQos) {
-    msg.header.flags |= FLAG_INLINE_QOS;
-  }
 
   msg.writerSN = SN;
   msg.extraFlags = 0;
@@ -133,18 +150,31 @@ void addSubMessageDataFrag(Buffer &buffer, const Buffer &filledPayload,
       // EntityIds + SequenceNumber + FragmentNumber + fragmentsInSubmessage + fragmentSize + sampleSize
   msg.octetsToInlineQos = octetsToInlineQoS;
 
-  serializeMessage(buffer, msg);
-
-  if (filledPayload.isValid()) {
-    Buffer shallowCopy = filledPayload;
-    buffer.append(std::move(shallowCopy));
+  if (!serializeMessage(buffer, msg)) {
+    return false;
   }
+
+  Buffer shallowCopy = filledPayload;
+  buffer.append(std::move(shallowCopy));
+  return true;
 }
 
 template <class Buffer>
-void addSubMessageData(Buffer &buffer, const Buffer &filledPayload,
+bool addSubMessageData(Buffer &buffer, const Buffer &filledPayload,
                        bool containsInlineQos, const SequenceNumber_t &SN,
                        const EntityId_t &writerID, const EntityId_t &readerID) {
+  constexpr uint32_t fixedBodySize =
+      SubmessageData::getRawSize() - numBytesUntilEndOfLength;
+  if (containsInlineQos || !filledPayload.isValid() ||
+      filledPayload.spaceUsed() == 0) {
+    return false;
+  }
+  const uint32_t payloadSize =
+      static_cast<uint32_t>(filledPayload.spaceUsed());
+  if (payloadSize > UINT16_MAX - fixedBodySize) {
+    return false;
+  }
+
   SubmessageData msg;
   msg.header.submessageId = SubmessageKind::DATA;
 #if IS_LITTLE_ENDIAN
@@ -153,16 +183,10 @@ void addSubMessageData(Buffer &buffer, const Buffer &filledPayload,
   msg.header.flags = FLAG_BIG_ENDIAN;
 #endif
 
-  msg.header.octetsToNextHeader = SubmessageData::getRawSize() +
-                                  filledPayload.spaceUsed() -
-                                  numBytesUntilEndOfLength;
+  msg.header.octetsToNextHeader =
+      static_cast<uint16_t>(fixedBodySize + payloadSize);
 
-  if (containsInlineQos) {
-    msg.header.flags |= FLAG_INLINE_QOS;
-  }
-  if (filledPayload.isValid()) {
-    msg.header.flags |= FLAG_DATA_PAYLOAD;
-  }
+  msg.header.flags |= FLAG_DATA_PAYLOAD;
 
   msg.writerSN = SN;
   msg.extraFlags = 0;
@@ -173,18 +197,19 @@ void addSubMessageData(Buffer &buffer, const Buffer &filledPayload,
       4 + 4 + 8; // EntityIds + SequenceNumber
   msg.octetsToInlineQos = octetsToInlineQoS;
 
-  serializeMessage(buffer, msg);
-
-  if (filledPayload.isValid()) {
-    Buffer shallowCopy = filledPayload;
-    buffer.append(std::move(shallowCopy));
+  if (!serializeMessage(buffer, msg)) {
+    return false;
   }
+
+  Buffer shallowCopy = filledPayload;
+  buffer.append(std::move(shallowCopy));
+  return true;
 }
 
 template <class Buffer>
-void addHeartbeat(Buffer &buffer, EntityId_t writerId, EntityId_t readerId,
+bool addHeartbeat(Buffer &buffer, EntityId_t writerId, EntityId_t readerId,
                   SequenceNumber_t firstSN, SequenceNumber_t lastSN,
-                  Count_t count) {
+                  Count_t count, bool assertsLiveliness = false) {
   SubmessageHeartbeat subMsg;
   subMsg.header.submessageId = SubmessageKind::HEARTBEAT;
   subMsg.header.octetsToNextHeader =
@@ -195,6 +220,9 @@ void addHeartbeat(Buffer &buffer, EntityId_t writerId, EntityId_t readerId,
   subMsg.header.flags = FLAG_BIG_ENDIAN;
 #endif
   // Force response by not setting final flag.
+  if (assertsLiveliness) {
+    subMsg.header.flags |= FLAG_HB_LIVELINESS;
+  }
 
   subMsg.writerId = writerId;
   subMsg.readerId = readerId;
@@ -202,11 +230,39 @@ void addHeartbeat(Buffer &buffer, EntityId_t writerId, EntityId_t readerId,
   subMsg.lastSN = lastSN;
   subMsg.count = count;
 
-  serializeMessage(buffer, subMsg);
+  return serializeMessage(buffer, subMsg);
 }
 
 template <class Buffer>
-void addAckNack(Buffer &buffer, EntityId_t writerId, EntityId_t readerId,
+bool addGap(Buffer &buffer, EntityId_t writerId, EntityId_t readerId,
+            SequenceNumber_t unavailableSN) {
+  SubmessageGap subMsg;
+  subMsg.header.submessageId = SubmessageKind::GAP;
+#if IS_LITTLE_ENDIAN
+  subMsg.header.flags = FLAG_LITTLE_ENDIAN;
+#else
+  subMsg.header.flags = FLAG_BIG_ENDIAN;
+#endif
+  subMsg.readerId = readerId;
+  subMsg.writerId = writerId;
+  subMsg.gapStart = unavailableSN;
+  subMsg.gapList.base = unavailableSN;
+  if (unavailableSN.high == INT32_MAX &&
+      unavailableSN.low == UINT32_MAX) {
+    subMsg.gapList.numBits = 1;
+    subMsg.gapList.bitMap[0] = uint32_t{1} << 31;
+  } else {
+    ++subMsg.gapList.base;
+    subMsg.gapList.numBits = 0;
+  }
+  subMsg.header.octetsToNextHeader =
+      SubmessageGap::getRawSize(subMsg.gapList) - numBytesUntilEndOfLength;
+
+  return serializeMessage(buffer, subMsg);
+}
+
+template <class Buffer>
+bool addAckNack(Buffer &buffer, EntityId_t writerId, EntityId_t readerId,
                 SequenceNumberSet readerSNState, Count_t count,
                 bool final_flag) {
   SubmessageAckNack subMsg;
@@ -229,7 +285,7 @@ void addAckNack(Buffer &buffer, EntityId_t writerId, EntityId_t readerId,
   subMsg.readerSNState = readerSNState;
   subMsg.count = count;
 
-  serializeMessage(buffer, subMsg);
+  return serializeMessage(buffer, subMsg);
 }
 } // namespace MessageFactory
 } // namespace rtps

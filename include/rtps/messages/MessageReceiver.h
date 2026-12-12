@@ -28,6 +28,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/common/types.h"
 #include "rtps/config.h"
 #include "rtps/discovery/BuiltInEndpoints.h"
+#include "rtps/messages/DataFragmentReassembly.h"
 #include <cstdint>
 
 namespace rtps {
@@ -49,6 +50,8 @@ public:
 
 private:
   Participant *mp_part;
+  DefaultDataFragmentReassembler m_fragmentReassembler;
+  bool m_destinationMatches = true;
 
   void resetState();
 
@@ -65,8 +68,14 @@ private:
                          const SubmessageHeader &submsgHeader);
   bool processDataSubmessage(MessageProcessingInfo &msgInfo,
                              const SubmessageHeader &submsgHeader);
+  bool processDataFragSubmessage(MessageProcessingInfo &msgInfo,
+                                 const SubmessageHeader &submsgHeader);
   bool processHeartbeatSubmessage(MessageProcessingInfo &msgInfo);
+  bool processGapSubmessage(MessageProcessingInfo &msgInfo);
   bool processAckNackSubmessage(MessageProcessingInfo &msgInfo);
+  bool processInfoDestinationSubmessage(MessageProcessingInfo &msgInfo);
+  Reader *findReader(const EntityId_t &readerId,
+                     const EntityId_t &writerId) const;
 };
 } // namespace rtps
 

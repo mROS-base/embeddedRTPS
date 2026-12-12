@@ -28,6 +28,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/common/types.h"
 
 #include <array>
+#include <cstddef>
 
 namespace rtps {
 
@@ -205,6 +206,31 @@ struct SubmessageData {
   }
 };
 
+inline bool dataPayloadContractSupported(const SubmessageData &msg,
+                                         DataSize_t payloadSize) {
+  constexpr uint16_t expectedInlineQosOffset =
+      (2 * sizeof(EntityId_t)) + sizeof(SequenceNumber_t);
+  constexpr uint8_t supportedFlags =
+      FLAG_ENDIANESS | FLAG_DATA_PAYLOAD;
+  return (msg.header.flags & ~supportedFlags) == 0 &&
+         (msg.header.flags & FLAG_DATA_PAYLOAD) != 0 &&
+         msg.extraFlags == 0 &&
+         msg.octetsToInlineQos == expectedInlineQosOffset &&
+         payloadSize >= 4;
+}
+
+inline bool dataFragPayloadContractSupported(
+    const SubmessageDataFrag &msg) {
+  constexpr uint16_t expectedInlineQosOffset =
+      (2 * sizeof(EntityId_t)) + sizeof(SequenceNumber_t) +
+      sizeof(uint32_t) + (2 * sizeof(uint16_t)) + sizeof(uint32_t);
+  constexpr uint8_t supportedFlags = FLAG_ENDIANESS;
+  return (msg.header.flags & ~supportedFlags) == 0 &&
+         msg.extraFlags == 0 &&
+         msg.octetsToInlineQos == expectedInlineQosOffset &&
+         msg.sampleSize >= 4;
+}
+
 struct SubmessageHeartbeat {
   SubmessageHeader header;
   EntityId_t readerId;
@@ -218,6 +244,24 @@ struct SubmessageHeartbeat {
   }
 };
 
+struct SubmessageGap {
+  SubmessageHeader header;
+  EntityId_t readerId;
+  EntityId_t writerId;
+  SequenceNumber_t gapStart;
+  SequenceNumberSet gapList;
+
+  static uint16_t getRawSize(const SequenceNumberSet &set) {
+    const uint32_t bitmapWords =
+        sequenceNumberSetBitmapWords(set.numBits);
+    const size_t rawSize =
+        SubmessageHeader::getRawSize() + (2U * sizeof(EntityId_t)) +
+        sizeof(SequenceNumber_t) + sizeof(SequenceNumber_t) +
+        sizeof(uint32_t) + bitmapWords * sizeof(uint32_t);
+    return static_cast<uint16_t>(rawSize);
+  }
+};
+
 struct SubmessageInfoDST {
   SubmessageHeader header;
   GuidPrefix_t guidPrefix;
@@ -227,6 +271,13 @@ struct SubmessageInfoDST {
   }
 };
 
+inline bool infoTimestampLengthValid(uint8_t flags,
+                                     uint16_t octetsToNextHeader) {
+  return (flags & FLAG_INVALIDATE) != 0
+             ? octetsToNextHeader == 0
+             : octetsToNextHeader == sizeof(Time_t);
+}
+
 struct SubmessageAckNack {
   SubmessageHeader header;
   EntityId_t readerId;
@@ -234,12 +285,12 @@ struct SubmessageAckNack {
   SequenceNumberSet readerSNState;
   Count_t count;
   static uint16_t getRawSize(const SequenceNumberSet &set) {
-    uint16_t bitMapSize = 0;
-    if (set.numBits != 0) {
-      bitMapSize = 4 * ((set.numBits / 32) + 1);
-    }
-    return getRawSizeWithoutSNSet() + sizeof(SequenceNumber_t) +
-           sizeof(uint32_t) + bitMapSize; // SequenceNumberSet
+    const uint32_t bitmapWords =
+        sequenceNumberSetBitmapWords(set.numBits);
+    const size_t rawSize =
+        getRawSizeWithoutSNSet() + sizeof(SequenceNumber_t) +
+        sizeof(uint32_t) + bitmapWords * sizeof(uint32_t);
+    return static_cast<uint16_t>(rawSize); // SequenceNumberSet
   }
   static uint16_t getRawSizeWithoutSNSet() {
     return SubmessageHeader::getRawSize() + (2 * 3 + 2 * 1) // EntityID
@@ -253,27 +304,29 @@ bool serializeMessage(Buffer &buffer, Header &header) {
     return false;
   }
 
-  buffer.append(header.protocolName.data(), sizeof(std::array<uint8_t, 4>));
-  buffer.append(reinterpret_cast<uint8_t *>(&header.protocolVersion),
-                sizeof(ProtocolVersion_t));
-  buffer.append(header.vendorId.vendorId.data(), sizeof(VendorId_t));
-  buffer.append(header.guidPrefix.id.data(), sizeof(GuidPrefix_t));
-  return true;
+  return buffer.append(
+             header.protocolName.data(), sizeof(std::array<uint8_t, 4>)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&header.protocolVersion),
+             sizeof(ProtocolVersion_t)) &&
+         buffer.append(
+             header.vendorId.vendorId.data(), sizeof(VendorId_t)) &&
+         buffer.append(
+             header.guidPrefix.id.data(), sizeof(GuidPrefix_t));
 }
 
 template <typename Buffer>
 bool serializeMessage(Buffer &buffer, SubmessageHeader &header) {
-  if (!buffer.reserve(Header::getRawSize())) {
+  if (!buffer.reserve(SubmessageHeader::getRawSize())) {
     return false;
   }
-  buffer.reserve(SubmessageHeader::getRawSize());
-
-  buffer.append(reinterpret_cast<uint8_t *>(&header.submessageId),
-                sizeof(SubmessageKind));
-  buffer.append(&header.flags, sizeof(uint8_t));
-  buffer.append(reinterpret_cast<uint8_t *>(&header.octetsToNextHeader),
-                sizeof(uint16_t));
-  return true;
+  return buffer.append(
+             reinterpret_cast<uint8_t *>(&header.submessageId),
+             sizeof(SubmessageKind)) &&
+         buffer.append(&header.flags, sizeof(uint8_t)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&header.octetsToNextHeader),
+             sizeof(uint16_t));
 }
 
 template <typename Buffer>
@@ -296,22 +349,29 @@ bool serializeMessage(Buffer &buffer, SubmessageData &msg) {
     return false;
   }
 
-  serializeMessage(buffer, msg.header);
-
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.extraFlags), sizeof(uint16_t));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.octetsToInlineQos),
-                sizeof(uint16_t));
-  buffer.append(msg.readerId.entityKey.data(), msg.readerId.entityKey.size());
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.readerId.entityKind),
-                sizeof(EntityKind_t));
-  buffer.append(msg.writerId.entityKey.data(), msg.writerId.entityKey.size());
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.writerId.entityKind),
-                sizeof(EntityKind_t));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.writerSN.high),
-                sizeof(msg.writerSN.high));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.writerSN.low),
-                sizeof(msg.writerSN.low));
-  return true;
+  return serializeMessage(buffer, msg.header) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.extraFlags),
+             sizeof(uint16_t)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.octetsToInlineQos),
+             sizeof(uint16_t)) &&
+         buffer.append(
+             msg.readerId.entityKey.data(), msg.readerId.entityKey.size()) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.readerId.entityKind),
+             sizeof(EntityKind_t)) &&
+         buffer.append(
+             msg.writerId.entityKey.data(), msg.writerId.entityKey.size()) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.writerId.entityKind),
+             sizeof(EntityKind_t)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.writerSN.high),
+             sizeof(msg.writerSN.high)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.writerSN.low),
+             sizeof(msg.writerSN.low));
 }
 
 template <typename Buffer>
@@ -320,31 +380,41 @@ bool serializeMessage(Buffer &buffer, SubmessageDataFrag &msg) {
     return false;
   }
 
-  serializeMessage(buffer, msg.header);
-
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.extraFlags), sizeof(uint16_t));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.octetsToInlineQos),
-                sizeof(uint16_t));
-  buffer.append(msg.readerId.entityKey.data(), msg.readerId.entityKey.size());
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.readerId.entityKind),
-                sizeof(EntityKind_t));
-  buffer.append(msg.writerId.entityKey.data(), msg.writerId.entityKey.size());
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.writerId.entityKind),
-                sizeof(EntityKind_t));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.writerSN.high),
-                sizeof(msg.writerSN.high));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.writerSN.low),
-                sizeof(msg.writerSN.low));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.fragStartingNumber),
-                sizeof(uint32_t));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.fragmentsInSubmessage),
-                sizeof(uint16_t));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.fragmentSize),
-                sizeof(uint16_t));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.sampleSize),
-                sizeof(uint32_t));
-
-  return true;
+  return serializeMessage(buffer, msg.header) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.extraFlags),
+             sizeof(uint16_t)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.octetsToInlineQos),
+             sizeof(uint16_t)) &&
+         buffer.append(
+             msg.readerId.entityKey.data(), msg.readerId.entityKey.size()) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.readerId.entityKind),
+             sizeof(EntityKind_t)) &&
+         buffer.append(
+             msg.writerId.entityKey.data(), msg.writerId.entityKey.size()) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.writerId.entityKind),
+             sizeof(EntityKind_t)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.writerSN.high),
+             sizeof(msg.writerSN.high)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.writerSN.low),
+             sizeof(msg.writerSN.low)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.fragStartingNumber),
+             sizeof(uint32_t)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.fragmentsInSubmessage),
+             sizeof(uint16_t)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.fragmentSize),
+             sizeof(uint16_t)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.sampleSize),
+             sizeof(uint32_t));
 }
 
 template <typename Buffer>
@@ -353,25 +423,77 @@ bool serializeMessage(Buffer &buffer, SubmessageHeartbeat &msg) {
     return false;
   }
 
-  serializeMessage(buffer, msg.header);
+  return serializeMessage(buffer, msg.header) &&
+         buffer.append(
+             msg.readerId.entityKey.data(), msg.readerId.entityKey.size()) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.readerId.entityKind),
+             sizeof(EntityKind_t)) &&
+         buffer.append(
+             msg.writerId.entityKey.data(), msg.writerId.entityKey.size()) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.writerId.entityKind),
+             sizeof(EntityKind_t)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.firstSN.high),
+             sizeof(msg.firstSN.high)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.firstSN.low),
+             sizeof(msg.firstSN.low)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.lastSN.high),
+             sizeof(msg.lastSN.high)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.lastSN.low),
+             sizeof(msg.lastSN.low)) &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.count.value),
+             sizeof(msg.count.value));
+}
 
-  buffer.append(msg.readerId.entityKey.data(), msg.readerId.entityKey.size());
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.readerId.entityKind),
-                sizeof(EntityKind_t));
-  buffer.append(msg.writerId.entityKey.data(), msg.writerId.entityKey.size());
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.writerId.entityKind),
-                sizeof(EntityKind_t));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.firstSN.high),
-                sizeof(msg.firstSN.high));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.firstSN.low),
-                sizeof(msg.firstSN.low));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.lastSN.high),
-                sizeof(msg.lastSN.high));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.lastSN.low),
-                sizeof(msg.lastSN.low));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.count.value),
-                sizeof(msg.count.value));
-  return true;
+template <typename Buffer>
+bool serializeMessage(Buffer &buffer, SubmessageGap &msg) {
+  if (!buffer.reserve(SubmessageGap::getRawSize(msg.gapList))) {
+    return false;
+  }
+
+  bool success =
+      serializeMessage(buffer, msg.header) &&
+      buffer.append(
+          msg.readerId.entityKey.data(), msg.readerId.entityKey.size()) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.readerId.entityKind),
+          sizeof(EntityKind_t)) &&
+      buffer.append(
+          msg.writerId.entityKey.data(), msg.writerId.entityKey.size()) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.writerId.entityKind),
+          sizeof(EntityKind_t)) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.gapStart.high),
+          sizeof(msg.gapStart.high)) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.gapStart.low),
+          sizeof(msg.gapStart.low)) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.gapList.base.high),
+          sizeof(msg.gapList.base.high)) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.gapList.base.low),
+          sizeof(msg.gapList.base.low)) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.gapList.numBits),
+          sizeof(msg.gapList.numBits));
+  const uint32_t bitmapWords =
+      sequenceNumberSetBitmapWords(msg.gapList.numBits);
+  if (bitmapWords != 0) {
+    success =
+        success &&
+        buffer.append(
+            reinterpret_cast<uint8_t *>(msg.gapList.bitMap.data()),
+            bitmapWords * sizeof(uint32_t));
+  }
+  return success;
 }
 
 template <typename Buffer>
@@ -380,27 +502,41 @@ bool serializeMessage(Buffer &buffer, SubmessageAckNack &msg) {
     return false;
   }
 
-  serializeMessage(buffer, msg.header);
-
-  buffer.append(msg.readerId.entityKey.data(), msg.readerId.entityKey.size());
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.readerId.entityKind),
-                sizeof(EntityKind_t));
-  buffer.append(msg.writerId.entityKey.data(), msg.writerId.entityKey.size());
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.writerId.entityKind),
-                sizeof(EntityKind_t));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.readerSNState.base.high),
-                sizeof(msg.readerSNState.base.high));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.readerSNState.base.low),
-                sizeof(msg.readerSNState.base.low));
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.readerSNState.numBits),
-                sizeof(uint32_t));
-  if (msg.readerSNState.numBits != 0) {
-    buffer.append(reinterpret_cast<uint8_t *>(msg.readerSNState.bitMap.data()),
-                  4 * ((msg.readerSNState.numBits / 32) + 1));
+  bool success =
+      serializeMessage(buffer, msg.header) &&
+      buffer.append(
+          msg.readerId.entityKey.data(), msg.readerId.entityKey.size()) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.readerId.entityKind),
+          sizeof(EntityKind_t)) &&
+      buffer.append(
+          msg.writerId.entityKey.data(), msg.writerId.entityKey.size()) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.writerId.entityKind),
+          sizeof(EntityKind_t)) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.readerSNState.base.high),
+          sizeof(msg.readerSNState.base.high)) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.readerSNState.base.low),
+          sizeof(msg.readerSNState.base.low)) &&
+      buffer.append(
+          reinterpret_cast<uint8_t *>(&msg.readerSNState.numBits),
+          sizeof(uint32_t));
+  const uint32_t bitmapWords =
+      sequenceNumberSetBitmapWords(msg.readerSNState.numBits);
+  if (bitmapWords != 0) {
+    success =
+        success &&
+        buffer.append(
+            reinterpret_cast<uint8_t *>(
+                msg.readerSNState.bitMap.data()),
+            bitmapWords * sizeof(uint32_t));
   }
-  buffer.append(reinterpret_cast<uint8_t *>(&msg.count.value),
-                sizeof(msg.count.value));
-  return true;
+  return success &&
+         buffer.append(
+             reinterpret_cast<uint8_t *>(&msg.count.value),
+             sizeof(msg.count.value));
 }
 
 struct MessageProcessingInfo {
@@ -417,7 +553,26 @@ struct MessageProcessingInfo {
   }
 
   //! Returns the size of data which isn't processed yet
-  inline DataSize_t getRemainingSize() const { return size - nextPos; }
+  inline DataSize_t getRemainingSize() const {
+    if (nextPos > size) {
+      return 0;
+    }
+    return size - nextPos;
+  }
+
+  //! Check if there is enough data remaining for a given byte count
+  inline bool hasRemaining(DataSize_t needed) const {
+    return getRemainingSize() >= needed;
+  }
+
+  //! Safe advance that returns false if it would overflow the buffer
+  inline bool advance(DataSize_t bytes) {
+    if (nextPos + bytes > size) {
+      return false;
+    }
+    nextPos += bytes;
+    return true;
+  }
 };
 
 bool deserializeMessage(const MessageProcessingInfo &info, Header &header);
@@ -425,10 +580,19 @@ bool deserializeMessage(const MessageProcessingInfo &info, Header &header);
 bool deserializeMessage(const MessageProcessingInfo &info,
                         SubmessageHeader &header);
 
+bool deserializeMessage(const MessageProcessingInfo &info,
+                        SubmessageInfoDST &msg);
+
 bool deserializeMessage(const MessageProcessingInfo &info, SubmessageData &msg);
 
 bool deserializeMessage(const MessageProcessingInfo &info,
+                        SubmessageDataFrag &msg);
+
+bool deserializeMessage(const MessageProcessingInfo &info,
                         SubmessageHeartbeat &msg);
+
+bool deserializeMessage(const MessageProcessingInfo &info,
+                        SubmessageGap &msg);
 
 bool deserializeMessage(const MessageProcessingInfo &info,
                         SubmessageAckNack &msg);
