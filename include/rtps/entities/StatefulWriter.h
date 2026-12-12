@@ -166,9 +166,6 @@ public:
   }
   // Liveliness: assert that this writer is alive, on the wire as well.
   void assertLiveliness() override;
-  void sendHeartbeatAfterNextData() override {
-    m_heartbeatAfterNextData.store(true);
-  }
   // Lease-driven wire assertion: when the assertion period (a quarter of the
   // liveliness lease) has passed since the last one, send a HEARTBEAT to
   // every Reliable matched Reader, independent of acknowledgement state.
@@ -194,6 +191,9 @@ public:
   void progress() override;
   const CacheChange *newChange(ChangeKind_t kind, const uint8_t *data,
                                DataSize_t size) override;
+  const CacheChange *newChangeWithHeartbeat(ChangeKind_t kind,
+                                            const uint8_t *data,
+                                            DataSize_t size) override;
   const CacheChange *newChangeCallback(ChangeKind_t kind,
       CacheChange::SerializerCallback func,
       FragDataSize_t size) override;
@@ -202,6 +202,8 @@ public:
                     const GuidPrefix_t &sourceGuidPrefix) override;
 
 private:
+  const CacheChange *addChange(ChangeKind_t kind, const uint8_t *data,
+                               DataSize_t size, bool heartbeatAfterData);
   // Wait between checks for the heartbeat task to end.
   static constexpr uint32_t THREAD_EXIT_POLL_MS = 10;
   mutable sys_mutex_t m_mutex;
@@ -217,9 +219,14 @@ private:
   std::array<ReaderProxy, Config::NUM_READER_PROXIES_PER_WRITER>
       m_heartbeatReaders{};
   ThreadPool *mp_threadPool = nullptr;
-  // Set by sendHeartbeatAfterNextData(), cleared by progress() when it sends
-  // that HEARTBEAT after a DATA.
-  std::atomic<bool> m_heartbeatAfterNextData{false};
+  // HEARTBEAT requests of newChangeWithHeartbeat(), recorded with the change.
+  // They are for sequences in [first, last] that progress() has not yet sent:
+  // a HEARTBEAT follows every DATA in that range that goes out, so a change
+  // that is being sent while a newer one replaces it keeps its HEARTBEAT.
+  // Guarded by m_mutex.
+  bool m_heartbeatAfterDataPending = false;
+  SequenceNumber_t m_heartbeatFirstSequence = SEQUENCENUMBER_UNKNOWN;
+  SequenceNumber_t m_heartbeatLastSequence = SEQUENCENUMBER_UNKNOWN;
 
   PacketInfo m_packetInfo;
   NetworkDriver *m_transport;

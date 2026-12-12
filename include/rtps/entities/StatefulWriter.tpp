@@ -444,6 +444,19 @@ const rtps::CacheChange *StatefulWriterT<NetworkDriver>::newChangeCallback(
 template <class NetworkDriver>
 const rtps::CacheChange *StatefulWriterT<NetworkDriver>::newChange(
     ChangeKind_t kind, const uint8_t *data, DataSize_t size) {
+  return addChange(kind, data, size, false);
+}
+
+template <class NetworkDriver>
+const rtps::CacheChange *StatefulWriterT<NetworkDriver>::newChangeWithHeartbeat(
+    ChangeKind_t kind, const uint8_t *data, DataSize_t size) {
+  return addChange(kind, data, size, true);
+}
+
+template <class NetworkDriver>
+const rtps::CacheChange *StatefulWriterT<NetworkDriver>::addChange(
+    ChangeKind_t kind, const uint8_t *data, DataSize_t size,
+    bool heartbeatAfterData) {
   if (isIrrelevant(kind)) {
     return nullptr;
   }
@@ -503,6 +516,16 @@ const rtps::CacheChange *StatefulWriterT<NetworkDriver>::newChange(
     const_cast<CacheChange*>(result)->timestampMs = now;
     m_lastPublishTimeMs = now;
     m_deadline.onSample(now, m_deadlineMs);
+    // Recorded before the change is handed to a sender below or to a thread
+    // pool worker already running progress(), so its DATA cannot go out
+    // without the HEARTBEAT.
+    if (heartbeatAfterData) {
+      if (!m_heartbeatAfterDataPending) {
+        m_heartbeatFirstSequence = result->sequenceNumber;
+      }
+      m_heartbeatLastSequence = result->sequenceNumber;
+      m_heartbeatAfterDataPending = true;
+    }
   }
 
   else {
@@ -607,8 +630,20 @@ template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
       ordinarySendSnapshotComplete(sent, allEligibleReadersSent);
   bool scheduleNext = false;
   if (snapshotComplete || skippedByEveryReader) {
+    bool heartbeatAfterData = false;
     {
       Lock lock(m_mutex);
+      if (sent && m_heartbeatAfterDataPending &&
+          !(sequenceToSend < m_heartbeatFirstSequence)) {
+        heartbeatAfterData = true;
+        if (sequenceToSend < m_heartbeatLastSequence) {
+          // Newer requests remain, for sequences after this one.
+          m_heartbeatFirstSequence = sequenceToSend;
+          ++m_heartbeatFirstSequence;
+        } else {
+          m_heartbeatAfterDataPending = false;
+        }
+      }
       clearSendRetryBudget(m_retrySequence, m_sendRetryCount);
       if (snapshotComplete && hasBestEffortReader &&
           (m_lastSequenceNumberSent == SEQUENCENUMBER_UNKNOWN ||
@@ -631,7 +666,7 @@ template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
     releaseAcknowledgedChanges();
     // After the DATA, so a Reader learns the new range only once the sample
     // is on its way and does not request it again.
-    if (sent && m_heartbeatAfterNextData.exchange(false)) {
+    if (heartbeatAfterData) {
       sendLivelinessHeartbeat();
     }
     if (scheduleNext &&

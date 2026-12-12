@@ -89,10 +89,15 @@ public:
   virtual uint32_t getAckNackDataResponseCount() const { return 0; }
   virtual uint32_t getAckNackDeferredResponseCount() const { return 0; }
   virtual void assertLiveliness() {}
-  // Send a HEARTBEAT with the current history range to the Reliable Readers
-  // right after the next DATA goes out, instead of at the next heartbeat
-  // period. No-op for Best Effort.
-  virtual void sendHeartbeatAfterNextData() {}
+  // Like newChange(), and a HEARTBEAT with the history range goes to the
+  // Reliable Readers right after the DATA of this change, instead of at the
+  // next heartbeat period. The request is recorded with the change, before
+  // any task can send it. Writers without HEARTBEATs only add the change.
+  virtual const CacheChange *newChangeWithHeartbeat(ChangeKind_t kind,
+                                                    const uint8_t *data,
+                                                    DataSize_t size) {
+    return newChange(kind, data, size);
+  }
   virtual void setTransmissionHeld(bool) = 0;
 
   bool tryMarkRetryQueued() { return m_retryQueueClaim.tryClaim(); }

@@ -613,19 +613,16 @@ bool Participant::assertLiveliness(uint32_t participantMessageKind) {
   }
   // Keep Last 1: the new assertion replaces the previous one in the history
   // and is repaired like any Reliable sample until acknowledged.
-  if (m_participantMessageWriter->newChange(
-          ChangeKind_t::ALIVE, message.data(),
-          static_cast<DataSize_t>(message.size())) == nullptr) {
-    return false;
-  }
+  //
   // A Reliable Reader delivers in order. If the previous assertion was lost,
   // it would hold this one back until the next periodic HEARTBEAT (seconds)
   // told it that the lost one is gone, and the lease could run out meanwhile.
   // A HEARTBEAT sent right after this DATA announces the new range, so the
   // Reader skips the lost assertion and delivers this one as soon as it
   // arrives.
-  m_participantMessageWriter->sendHeartbeatAfterNextData();
-  return true;
+  return m_participantMessageWriter->newChangeWithHeartbeat(
+             ChangeKind_t::ALIVE, message.data(),
+             static_cast<DataSize_t>(message.size())) != nullptr;
 }
 
 void Participant::newMessage(const uint8_t *data, DataSize_t size) {
