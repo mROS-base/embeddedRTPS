@@ -12,16 +12,15 @@ constexpr uint32_t rtpsFractionFromMilliseconds(uint32_t milliseconds) {
       1000);
 }
 
-inline bool qosTimeReached(uint32_t nowMs, uint32_t targetMs) {
-  return static_cast<int32_t>(nowMs - targetMs) >= 0;
-}
-
-inline uint32_t deadlineMissedPeriods(uint32_t nowMs, uint32_t nextDeadlineMs,
-                                      uint32_t periodMs) {
-  if (periodMs == 0 || !qosTimeReached(nowMs, nextDeadlineMs)) {
+// Deadlines missed elapsedMs after a period started. The k-th deadline is at
+// k * periodMs and is missed only once the time is past it, so a sample that
+// arrives exactly at the deadline is on time.
+inline uint32_t deadlineMissedPeriods(uint64_t elapsedMs, uint32_t periodMs) {
+  if (periodMs == 0 || elapsedMs <= periodMs) {
     return 0;
   }
-  return 1 + static_cast<uint32_t>((nowMs - nextDeadlineMs) / periodMs);
+  const uint64_t missed = (elapsedMs - 1) / periodMs;
+  return missed > UINT32_MAX ? UINT32_MAX : static_cast<uint32_t>(missed);
 }
 
 // An RTPS Duration_t (seconds, 2^-32 fractions) in milliseconds, 0 for
