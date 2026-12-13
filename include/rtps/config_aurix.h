@@ -42,11 +42,11 @@ const GuidPrefix_t BASE_GUID_PREFIX{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11};
 const uint8_t DOMAIN_ID = 0; // 230 possible with UDP
 const uint8_t NUM_STATELESS_WRITERS = 2;
 const uint8_t NUM_STATELESS_READERS = 2;
-const uint8_t NUM_STATEFUL_READERS = 2;
-const uint8_t NUM_STATEFUL_WRITERS = 2;
+const uint8_t NUM_STATEFUL_READERS = 3; // SEDP x2 + ParticipantMessage
+const uint8_t NUM_STATEFUL_WRITERS = 3; // SEDP x2 + ParticipantMessage
 const uint8_t MAX_NUM_PARTICIPANTS = 1;
-const uint8_t NUM_WRITERS_PER_PARTICIPANT = 4;
-const uint8_t NUM_READERS_PER_PARTICIPANT = 4;
+const uint8_t NUM_WRITERS_PER_PARTICIPANT = 5;
+const uint8_t NUM_READERS_PER_PARTICIPANT = 5;
 const uint8_t NUM_WRITER_PROXIES_PER_READER = 3;
 const uint8_t NUM_READER_PROXIES_PER_WRITER = 3;
 
@@ -85,6 +85,23 @@ constexpr int OVERALL_HEAP_SIZE =
     THREAD_POOL_NUM_READERS * THREAD_POOL_READER_STACKSIZE +
     MAX_NUM_PARTICIPANTS * SPDP_WRITER_STACKSIZE +
     NUM_STATEFUL_WRITERS * HEARTBEAT_STACKSIZE;
+
+// Settings required by the QoS extension. The values keep the previous
+// behaviour of this profile: history capacity unchanged, no speculative
+// routing of unmatched DATA, one retry slot per local Writer.
+const uint8_t HISTORY_SIZE_STATEFUL = HISTORY_SIZE;
+const uint8_t HISTORY_SIZE_STATELESS = HISTORY_SIZE;
+const int THREAD_POOL_RETRY_QUEUE_LENGTH =
+    NUM_STATEFUL_WRITERS + NUM_STATELESS_WRITERS;
+const uint16_t QOS_MONITOR_PERIOD_MS = 10;
+const uint16_t QOS_MONITOR_EFFECTIVE_PERIOD_MS = QOS_MONITOR_PERIOD_MS;
+constexpr bool ALLOW_UNMATCHED_USER_READER_FALLBACK = false;
+const Duration_t SPDP_DEFAULT_REMOTE_LEASE_DURATION = {
+    100, 0}; // Default lease duration for remote participants, usually
+             // overwritten by remote info
+const Duration_t SPDP_MAX_REMOTE_LEASE_DURATION = {
+    180,
+    0}; // Absolute maximum lease duration, ignoring remote participant info
 } // namespace Config
 } // namespace rtps
 

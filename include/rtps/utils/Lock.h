@@ -35,10 +35,23 @@ public:
     sys_mutex_lock(&m_mutex);
   };
 
-  ~Lock() { sys_mutex_unlock(&m_mutex); };
+  Lock(const Lock &) = delete;
+  Lock &operator=(const Lock &) = delete;
+  Lock(Lock &&) = delete;
+  Lock &operator=(Lock &&) = delete;
+
+  ~Lock() { release(); };
+
+  void release() {
+    if (m_locked) {
+      sys_mutex_unlock(&m_mutex);
+      m_locked = false;
+    }
+  }
 
 private:
   sys_mutex_t &m_mutex;
+  bool m_locked = true;
 };
 } // namespace rtps
 #endif // RTPS_LOCK_H

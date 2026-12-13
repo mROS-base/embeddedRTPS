@@ -23,8 +23,11 @@ Author: i11 - Embedded Software, RWTH Aachen University
 */
 
 #include "rtps/discovery/SEDPAgent.h"
+#include "rtps/discovery/EndpointDisposal.h"
+#include "rtps/discovery/QoSCompatibility.h"
 #include "rtps/discovery/TopicData.h"
 #include "rtps/entities/Participant.h"
+#include "rtps/entities/QosTime.h"
 #include "rtps/entities/Reader.h"
 #include "rtps/entities/Writer.h"
 #include "rtps/messages/MessageTypes.h"
@@ -44,11 +47,19 @@ using rtps::SEDPAgent;
 #define SEDP_LOG(...) //
 #endif
 
-void SEDPAgent::init(Participant &part, const BuiltInEndpoints &endpoints) {
-  // TODO move
-  if (sys_mutex_new(&m_mutex) != ERR_OK) {
-    SEDP_LOG("SEDPAgent failed to create mutex\n");
-    return;
+SEDPAgent::~SEDPAgent() {
+  if (m_mutexCreated) {
+    sys_mutex_free(&m_mutex);
+  }
+}
+
+bool SEDPAgent::init(Participant &part, const BuiltInEndpoints &endpoints) {
+  if (!m_mutexCreated) {
+    if (sys_mutex_new(&m_mutex) != ERR_OK) {
+      SEDP_LOG("SEDPAgent failed to create mutex\n");
+      return false;
+    }
+    m_mutexCreated = true;
   }
 
   m_part = &part;
@@ -60,6 +71,7 @@ void SEDPAgent::init(Participant &part, const BuiltInEndpoints &endpoints) {
     m_endpoints.sedpSubReader->registerCallback(receiveCallbackSubscriber,
                                                 this);
   }
+  return true;
 }
 
 void SEDPAgent::registerOnNewPublisherMatchedCallback(
@@ -88,6 +100,9 @@ void SEDPAgent::receiveCallbackSubscriber(
 
 void SEDPAgent::onNewPublisher(const ReaderCacheChange &change) {
   Lock lock{m_mutex};
+  if (removeDisposedEndpoint(change, true)) {
+    return;
+  }
 #if SEDP_VERBOSE
   SEDP_LOG("New publisher\n");
 #endif
@@ -108,6 +123,11 @@ void SEDPAgent::onNewPublisher(const ReaderCacheChange &change) {
 }
 
 void SEDPAgent::addUnmatchedRemoteWriter(const TopicData &writerData) {
+  for (const auto &proxy : m_unmatchedRemoteWriters) {
+    if (proxy.endpointGuid == writerData.endpointGuid) {
+      return;
+    }
+  }
   if (m_unmatchedRemoteWriters.isFull()) {
 #if SEDP_VERBOSE
     SEDP_LOG("List of unmatched remote writers is full.\n");
@@ -120,6 +140,11 @@ void SEDPAgent::addUnmatchedRemoteWriter(const TopicData &writerData) {
 }
 
 void SEDPAgent::addUnmatchedRemoteReader(const TopicData &readerData) {
+  for (const auto &proxy : m_unmatchedRemoteReaders) {
+    if (proxy.endpointGuid == readerData.endpointGuid) {
+      return;
+    }
+  }
   if (m_unmatchedRemoteReaders.isFull()) {
 #if SEDP_VERBOSE
     SEDP_LOG("List of unmatched remote readers is full.\n");
@@ -133,6 +158,12 @@ void SEDPAgent::addUnmatchedRemoteReader(const TopicData &readerData) {
 
 void SEDPAgent::removeUnmatchedEntitiesOfParticipant(
     const GuidPrefix_t &guidPrefix) {
+  Lock lock{m_mutex};
+  removeUnmatchedEntitiesOfParticipantLocked(guidPrefix);
+}
+
+void SEDPAgent::removeUnmatchedEntitiesOfParticipantLocked(
+    const GuidPrefix_t &guidPrefix) {
   auto isElementToRemove = [&](const TopicDataCompressed &topicData) {
     return topicData.endpointGuid.prefix == guidPrefix;
   };
@@ -143,6 +174,41 @@ void SEDPAgent::removeUnmatchedEntitiesOfParticipant(
 
   m_unmatchedRemoteReaders.remove(thunk, &isElementToRemove);
   m_unmatchedRemoteWriters.remove(thunk, &isElementToRemove);
+}
+
+// Called with m_mutex held. Returns true when change was not a new or updated
+// endpoint, so the caller has nothing left to do with it.
+bool SEDPAgent::removeDisposedEndpoint(const ReaderCacheChange &change,
+                                       bool isWriter) {
+  if (change.kind == ChangeKind_t::ALIVE) {
+    return false;
+  }
+  const uint8_t *key = change.keyHash;
+  std::array<uint8_t, 16> serializedKey{};
+  if (key == nullptr &&
+      endpointGuidFromSerializedKey(change.getData(), change.getDataSize(),
+                                    serializedKey)) {
+    key = serializedKey.data();
+  }
+  Guid_t endpointGuid{};
+  if (!disposedEndpointGuid(change.kind, key, change.writerGuid.prefix,
+                            endpointGuid)) {
+    return true;
+  }
+  auto isElementToRemove = [&](const TopicDataCompressed &topicData) {
+    return topicData.endpointGuid == endpointGuid;
+  };
+  auto thunk = [](void *arg, const TopicDataCompressed &value) {
+    return (*static_cast<decltype(isElementToRemove) *>(arg))(value);
+  };
+  if (isWriter) {
+    m_unmatchedRemoteWriters.remove(thunk, &isElementToRemove);
+    m_part->removeRemoteWriter(endpointGuid);
+  } else {
+    m_unmatchedRemoteReaders.remove(thunk, &isElementToRemove);
+    m_part->removeRemoteReader(endpointGuid);
+  }
+  return true;
 }
 
 uint32_t SEDPAgent::getNumRemoteUnmatchedReaders() {
@@ -157,39 +223,42 @@ void SEDPAgent::onNewPublisher(const TopicData &writerData) {
   // TODO Is it okay to add Endpoint if the respective participant is unknown
   // participant?
   if (!m_part->findRemoteParticipant(writerData.endpointGuid.prefix)) {
+    addUnmatchedRemoteWriter(writerData);
     return;
   }
 #if SEDP_VERBOSE
   SEDP_LOG("PUB T/D %s/%s", writerData.topicName, writerData.typeName);
 #endif
-  Reader *reader = m_part->getMatchingReader(writerData);
-  if (reader == nullptr) {
-#if SEDP_VERBOSE
-    SEDP_LOG("SEDPAgent: Couldn't find reader for new Publisher[%s, %s] \n",
-             writerData.topicName, writerData.typeName);
-    addUnmatchedRemoteWriter(writerData);
-#endif
-    return;
-  }
-  // TODO check policies
-#if SEDP_VERBOSE
-  SEDP_LOG("Found a new ");
-  if (writerData.reliabilityKind == ReliabilityKind_t::RELIABLE) {
-    SEDP_LOG("reliable ");
-  } else {
-    SEDP_LOG("best-effort ");
-  }
-  SEDP_LOG("publisher\n");
-#endif
-  reader->addNewMatchedWriter(
-      WriterProxy{writerData.endpointGuid, writerData.unicastLocator});
-  if (mfp_onNewPublisherCallback != nullptr) {
-    mfp_onNewPublisherCallback(m_onNewPublisherArgs);
-  }
+  // Retain every discovered endpoint, including one that already matched, so
+  // a local Reader created later can establish its own WriterProxy.
+  addUnmatchedRemoteWriter(writerData);
+  m_part->forEachReader([&](Reader &reader) {
+    if (!reader.m_attributes.matchesTopicOf(writerData) ||
+        !qosPoliciesCompatible(writerData, reader.m_attributes) ||
+        reader.knowWriterId(writerData.endpointGuid)) {
+      return;
+    }
+    if (!reader.addNewMatchedWriter(
+            WriterProxy{writerData.endpointGuid, writerData.unicastLocator,
+                        writerData.livelinessKind,
+                        qosDurationToMs(writerData.livelinessSec,
+                                        writerData.livelinessFraction)})) {
+      SEDP_LOG("WriterProxy did not admit publisher (capacity) [%s]\n",
+               writerData.topicName);
+      return;
+    }
+    m_part->addWriterToReaderMapping(writerData.endpointGuid, &reader);
+    if (mfp_onNewPublisherCallback != nullptr) {
+      mfp_onNewPublisherCallback(m_onNewPublisherArgs);
+    }
+  });
 }
 
 void SEDPAgent::onNewSubscriber(const ReaderCacheChange &change) {
   Lock lock{m_mutex};
+  if (removeDisposedEndpoint(change, false)) {
+    return;
+  }
 #if SEDP_VERBOSE
   SEDP_LOG("New subscriber\n");
 #endif
@@ -211,129 +280,170 @@ void SEDPAgent::onNewSubscriber(const ReaderCacheChange &change) {
 
 void SEDPAgent::onNewSubscriber(const TopicData &readerData) {
   if (!m_part->findRemoteParticipant(readerData.endpointGuid.prefix)) {
+    addUnmatchedRemoteReader(readerData);
     return;
   }
-  Writer *writer = m_part->getMatchingWriter(readerData);
 #if SEDP_VERBOSE
   SEDP_LOG("SUB T/D %s/%s", readerData.topicName, readerData.typeName);
 #endif
-  if (writer == nullptr) {
-#if SEDP_VERBOSE
-    SEDP_LOG("SEDPAgent: Couldn't find writer for new subscriber[%s, %s]\n",
-             readerData.topicName, readerData.typeName);
-    addUnmatchedRemoteReader(readerData);
-#endif
-    return;
-  }
-
-  // TODO check policies
-#if SEDP_VERBOSE
-  SEDP_LOG("Found a new ");
-  if (readerData.reliabilityKind == ReliabilityKind_t::RELIABLE) {
-    SEDP_LOG("reliable ");
-  } else {
-    SEDP_LOG("best-effort ");
-  }
-  SEDP_LOG("Subscriber\n");
-#endif
-  if (readerData.multicastLocator.kind ==
-      rtps::LocatorKind_t::LOCATOR_KIND_UDPv4) {
-    writer->addNewMatchedReader(ReaderProxy{readerData.endpointGuid,
-                                            readerData.unicastLocator,
-                                            readerData.multicastLocator});
-  } else {
-    writer->addNewMatchedReader(
-        ReaderProxy{readerData.endpointGuid, readerData.unicastLocator});
-  }
-
-  if (mfp_onNewSubscriberCallback != nullptr) {
-    mfp_onNewSubscriberCallback(m_onNewSubscriberArgs);
-  }
+  addUnmatchedRemoteReader(readerData);
+  m_part->forEachWriter([&](Writer &candidate) {
+    if (!candidate.m_attributes.matchesTopicOf(readerData) ||
+        !qosPoliciesCompatible(candidate.m_attributes, readerData) ||
+        candidate.knowReaderId(readerData.endpointGuid)) {
+      return;
+    }
+    bool matched = false;
+    if (readerData.multicastLocator.kind ==
+        rtps::LocatorKind_t::LOCATOR_KIND_UDPv4) {
+      matched = candidate.addNewMatchedReader(
+          ReaderProxy{readerData.endpointGuid, readerData.unicastLocator,
+                      readerData.multicastLocator,
+                      readerData.reliabilityKind,
+                      readerData.durabilityKind});
+    } else {
+      matched = candidate.addNewMatchedReader(
+          ReaderProxy{readerData.endpointGuid, readerData.unicastLocator,
+                      readerData.reliabilityKind,
+                      readerData.durabilityKind});
+    }
+    if (!matched) {
+      SEDP_LOG("ReaderProxy did not admit subscriber (capacity) [%s]\n",
+               readerData.topicName);
+      return;
+    }
+    if (mfp_onNewSubscriberCallback != nullptr) {
+      mfp_onNewSubscriberCallback(m_onNewSubscriberArgs);
+    }
+  });
 }
 
 void SEDPAgent::tryMatchUnmatchedEndpoints() {
-  // Try to match remote readers with local writers
+  Lock lock{m_mutex};
+  tryMatchUnmatchedEndpointsLocked();
+}
+
+void SEDPAgent::tryMatchUnmatchedEndpointsLocked() {
+  // Try to match remote readers with local writers. Endpoints whose
+  // participant SPDP has not discovered yet stay cached: matching them now
+  // would create proxies without a tracked participant lease.
   for (auto &proxy : m_unmatchedRemoteReaders) {
-    auto writer = m_part->getMatchingWriter(proxy);
-    if (writer != nullptr) {
-      writer->addNewMatchedReader(ReaderProxy{
-          proxy.endpointGuid, proxy.unicastLocator, proxy.multicastLocator});
+    if (m_part->findRemoteParticipant(proxy.endpointGuid.prefix) == nullptr) {
+      continue;
     }
+    m_part->forEachWriter([&](Writer &writer) {
+      if (!proxy.matchesTopicOf(writer.m_attributes) ||
+          !qosPoliciesCompatible(writer.m_attributes, proxy) ||
+          writer.knowReaderId(proxy.endpointGuid)) {
+        return;
+      }
+      const bool matched = writer.addNewMatchedReader(
+          ReaderProxy{proxy.endpointGuid, proxy.unicastLocator,
+                      proxy.multicastLocator, proxy.reliabilityKind,
+                      proxy.durabilityKind});
+      if (matched && mfp_onNewSubscriberCallback != nullptr) {
+        mfp_onNewSubscriberCallback(m_onNewSubscriberArgs);
+      }
+    });
   }
 
-  // Try to match remote writers with local readers
+  // Try to match remote writers with every compatible local reader.
   for (auto &proxy : m_unmatchedRemoteWriters) {
-    auto reader = m_part->getMatchingReader(proxy);
-    if (reader != nullptr) {
-      reader->addNewMatchedWriter(
-          WriterProxy{proxy.endpointGuid, proxy.unicastLocator});
+    if (m_part->findRemoteParticipant(proxy.endpointGuid.prefix) == nullptr) {
+      continue;
     }
+    m_part->forEachReader([&](Reader &reader) {
+      if (!proxy.matchesTopicOf(reader.m_attributes) ||
+          !qosPoliciesCompatible(proxy, reader.m_attributes) ||
+          reader.knowWriterId(proxy.endpointGuid)) {
+        return;
+      }
+      const bool matched = reader.addNewMatchedWriter(
+          WriterProxy{proxy.endpointGuid, proxy.unicastLocator,
+                      proxy.livelinessKind,
+                      qosDurationToMs(proxy.livelinessSec,
+                                      proxy.livelinessFraction)});
+      if (!matched) {
+        return;
+      }
+      m_part->addWriterToReaderMapping(proxy.endpointGuid, &reader);
+      if (mfp_onNewPublisherCallback != nullptr) {
+        mfp_onNewPublisherCallback(m_onNewPublisherArgs);
+      }
+    });
   }
 }
 
-void SEDPAgent::addWriter(Writer &writer) {
-  if (m_endpoints.sedpPubWriter == nullptr) {
-    return;
-  }
-  EntityKind_t writerKind =
-      writer.m_attributes.endpointGuid.entityId.entityKind;
-  if (writerKind == EntityKind_t::BUILD_IN_WRITER_WITH_KEY ||
-      writerKind == EntityKind_t::BUILD_IN_WRITER_WITHOUT_KEY) {
-    return; // No need to announce builtin endpoints
-  }
-
+bool SEDPAgent::addWriter(Writer &writer) {
   Lock lock{m_mutex};
+  if (!announceWriterLocked(writer)) {
+    return false;
+  }
+  tryMatchUnmatchedEndpointsLocked();
+  return true;
+}
 
-  // Check unmatched writers for this new reader
-  tryMatchUnmatchedEndpoints();
+bool SEDPAgent::addReader(Reader &reader) {
+  Lock lock{m_mutex};
+  if (!announceReaderLocked(reader)) {
+    return false;
+  }
+  tryMatchUnmatchedEndpointsLocked();
+  return true;
+}
+
+bool SEDPAgent::announceWriterLocked(const Writer &writer) {
+  const EntityKind_t kind = writer.m_attributes.endpointGuid.entityId.entityKind;
+  if (kind == EntityKind_t::BUILD_IN_WRITER_WITH_KEY ||
+      kind == EntityKind_t::BUILD_IN_WRITER_WITHOUT_KEY) {
+    return true; // Built-in endpoints are not announced through SEDP
+  }
+  return announceEndpointLocked(m_endpoints.sedpPubWriter, writer.m_attributes,
+                                "addWriter");
+}
+
+bool SEDPAgent::announceReaderLocked(const Reader &reader) {
+  const EntityKind_t kind = reader.m_attributes.endpointGuid.entityId.entityKind;
+  if (kind == EntityKind_t::BUILD_IN_READER_WITH_KEY ||
+      kind == EntityKind_t::BUILD_IN_READER_WITHOUT_KEY) {
+    return true; // Built-in endpoints are not announced through SEDP
+  }
+  return announceEndpointLocked(m_endpoints.sedpSubWriter, reader.m_attributes,
+                                "addReader");
+}
+
+bool SEDPAgent::announceEndpointLocked(Writer *sedpWriter,
+                                       const TopicData &attributes,
+                                       const char *operation) {
+  if (sedpWriter == nullptr) {
+    printf("[SEDP] %s: no SEDP writer to announce with\n", operation);
+    return false;
+  }
+  SEDP_LOG("%s: topic=%s type=%s entity=0x%02x%02x%02x", operation,
+           attributes.topicName, attributes.typeName,
+           attributes.endpointGuid.entityId.entityKey[0],
+           attributes.endpointGuid.entityId.entityKey[1],
+           attributes.endpointGuid.entityId.entityKey[2]);
 
   ucdrBuffer microbuffer;
   ucdr_init_buffer(&microbuffer, m_buffer,
                    sizeof(m_buffer) / sizeof(m_buffer[0]));
   const uint16_t zero_options = 0;
-
   ucdr_serialize_array_uint8_t(&microbuffer,
                                rtps::SMElement::SCHEME_PL_CDR_LE.data(),
                                rtps::SMElement::SCHEME_PL_CDR_LE.size());
   ucdr_serialize_uint16_t(&microbuffer, zero_options);
-  writer.m_attributes.serializeIntoUcdrBuffer(microbuffer);
-  m_endpoints.sedpPubWriter->newChange(ChangeKind_t::ALIVE, m_buffer,
-                                       ucdr_buffer_length(&microbuffer));
-#if SEDP_VERBOSE
-  SEDP_LOG("Added new change to sedpPubWriter.\n");
-#endif
-}
-
-void SEDPAgent::addReader(Reader &reader) {
-  if (m_endpoints.sedpSubWriter == nullptr) {
-    return;
+  if (!attributes.serializeIntoUcdrBuffer(microbuffer)) {
+    printf("[SEDP] %s: endpoint QoS serialization failed\n", operation);
+    return false;
   }
-
-  EntityKind_t readerKind =
-      reader.m_attributes.endpointGuid.entityId.entityKind;
-  if (readerKind == EntityKind_t::BUILD_IN_READER_WITH_KEY ||
-      readerKind == EntityKind_t::BUILD_IN_READER_WITHOUT_KEY) {
-    return; // No need to announce builtin endpoints
+  const DataSize_t size = ucdr_buffer_length(&microbuffer);
+  if (sedpWriter->newChange(ChangeKind_t::ALIVE, m_buffer, size) == nullptr) {
+    printf("[SEDP] %s: the SEDP writer did not accept the announcement\n",
+           operation);
+    return false;
   }
-
-  Lock lock{m_mutex};
-
-  // Check unmatched writers for this new reader
-  tryMatchUnmatchedEndpoints();
-
-  ucdrBuffer microbuffer;
-  ucdr_init_buffer(&microbuffer, m_buffer,
-                   sizeof(m_buffer) / sizeof(m_buffer[0]));
-  const uint16_t zero_options = 0;
-
-  ucdr_serialize_array_uint8_t(&microbuffer,
-                               rtps::SMElement::SCHEME_PL_CDR_LE.data(),
-                               rtps::SMElement::SCHEME_PL_CDR_LE.size());
-  ucdr_serialize_uint16_t(&microbuffer, zero_options);
-  reader.m_attributes.serializeIntoUcdrBuffer(microbuffer);
-  m_endpoints.sedpSubWriter->newChange(ChangeKind_t::ALIVE, m_buffer,
-                                       ucdr_buffer_length(&microbuffer));
-#if SEDP_VERBOSE
-  SEDP_LOG("Added new change to sedpSubWriter.\n");
-#endif
+  SEDP_LOG("%s: announcement queued (%u bytes)\n", operation,
+           (unsigned int)size);
+  return true;
 }

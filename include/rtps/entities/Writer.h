@@ -28,6 +28,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/ThreadPool.h"
 #include "rtps/discovery/TopicData.h"
 #include "rtps/entities/ReaderProxy.h"
+#include "rtps/entities/ReliabilityState.h"
 #include "rtps/storages/CacheChange.h"
 #include "rtps/storages/MemoryPool.h"
 #include "rtps/storages/PBufWrapper.h"
@@ -47,18 +48,65 @@ public:
   virtual const CacheChange *newChange(ChangeKind_t kind, const uint8_t *data,
                                        DataSize_t size) = 0;
   virtual const CacheChange *newChangeCallback(ChangeKind_t kind,
-					       CacheChange::SerializerCallback func, FragDataSize_t) = 0;
+      CacheChange::SerializerCallback func,
+      FragDataSize_t) = 0;
   virtual void setAllChangesToUnsent() = 0;
   virtual void onNewAckNack(const SubmessageAckNack &msg,
                             const GuidPrefix_t &sourceGuidPrefix) = 0;
+  virtual void sendRawPacket(PacketInfo & /*info*/) {}
 
   bool isInitialized() { return m_is_initialized_; }
 
-  uint32_t getNumMatchedReader() { return m_proxies.getSize(); }
+  virtual bool knowReaderId(const Guid_t &guid) = 0;
+  virtual uint32_t getNumMatchedReader() = 0;
+
+  // QoS setters (overridden by StatefulWriter)
+  virtual void setDeadlineMs(uint32_t) {}
+  virtual void setLifespanMs(uint32_t) {}
+  virtual void setLivelinessLeaseMs(uint32_t) {}
+  virtual void setResourceLimits(uint32_t, uint32_t) {}
+  virtual void setKeepAll(bool) {}
+  virtual void setHistoryDepth(uint32_t) {}
+  virtual void setDeadlineMissedCallback(void (*)(void *), void *) {}
+  virtual bool checkDeadlineMissed() { return false; }
+  virtual uint32_t getDeadlineMissedCount() const { return 0; }
+  virtual uint32_t getLifespanDropCount() const { return 0; }
+  virtual uint32_t getPublishAttemptCount() const { return 0; }
+  virtual uint32_t getPublishAcceptCount() const { return 0; }
+  virtual uint32_t getResourceRejectCount() const { return 0; }
+  virtual uint32_t getAllocationFailureCount() const { return 0; }
+  virtual uint32_t getLocalSendFailureCount() const { return 0; }
+  virtual uint32_t getControlSendFailureCount() const { return 0; }
+  virtual uint32_t getHistoryDepth() const { return 0; }
+  virtual uint32_t getHistoryCount() const { return 0; }
+  virtual uint32_t getHistoryBytes() const { return 0; }
+  virtual uint32_t getAckNackReceiveCount() const { return 0; }
+  virtual uint32_t getAckNackAcceptCount() const { return 0; }
+  virtual uint32_t getAckNackStaleDropCount() const { return 0; }
+  virtual uint32_t getAckNackUnknownReaderDropCount() const { return 0; }
+  virtual uint32_t getAckNackBestEffortDropCount() const { return 0; }
+  virtual uint32_t getAckNackGapResponseCount() const { return 0; }
+  virtual uint32_t getAckNackDataResponseCount() const { return 0; }
+  virtual uint32_t getAckNackDeferredResponseCount() const { return 0; }
+  virtual void assertLiveliness() {}
+  // Like newChange(), and a HEARTBEAT with the history range goes to the
+  // Reliable Readers right after the DATA of this change, instead of at the
+  // next heartbeat period. The request is recorded with the change, before
+  // any task can send it. Writers without HEARTBEATs only add the change.
+  virtual const CacheChange *newChangeWithHeartbeat(ChangeKind_t kind,
+                                                    const uint8_t *data,
+                                                    DataSize_t size) {
+    return newChange(kind, data, size);
+  }
+  virtual void setTransmissionHeld(bool) = 0;
+
+  bool tryMarkRetryQueued() { return m_retryQueueClaim.tryClaim(); }
+  void clearRetryQueued() { m_retryQueueClaim.release(); }
 
 protected:
   friend class SizeInspector;
   bool m_is_initialized_ = false;
+  RetryQueueClaim m_retryQueueClaim;
   virtual ~Writer() = default;
   MemoryPool<ReaderProxy, Config::NUM_READER_PROXIES_PER_WRITER> m_proxies;
 };

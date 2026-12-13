@@ -46,7 +46,9 @@ public:
 
   const rtps::UdpConnection *createUdpConnection(Ip4Port_t receivePort);
   bool joinMultiCastGroup(ip4_addr_t addr) const;
-  void sendPacket(PacketInfo &info);
+  // Reports only synchronous local acceptance by lwIP. A true result does
+  // not imply link delivery or a remote RTPS acknowledgment.
+  bool sendPacket(PacketInfo &info);
 
   static bool isSameSubnet(ip4_addr_t addr);
   static bool isMulticastAddress(ip4_addr_t addr);

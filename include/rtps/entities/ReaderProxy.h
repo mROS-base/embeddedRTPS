@@ -36,17 +36,32 @@ struct ReaderProxy {
   bool useMulticast = false;
   bool suppressUnicast = false;
   bool unknown_eid = false;
+  ReliabilityKind_t reliabilityKind = ReliabilityKind_t::RELIABLE;
+  DurabilityKind_t durabilityKind = DurabilityKind_t::TRANSIENT_LOCAL;
+  SequenceNumber_t firstRelevantSequence = SEQUENCENUMBER_UNKNOWN;
+  bool noRelevantSequence = false;
   SequenceNumberSet ackNackSet;
-  Count_t ackNackCount;
+  Count_t ackNackCount{0};
+  bool hasAckNackCount = false;
+  SequenceNumber_t acknowledgedThrough = SEQUENCENUMBER_UNKNOWN;
+  bool hasAcknowledgedThrough = false;
 
-  ReaderProxy() : remoteReaderGuid({GUIDPREFIX_UNKNOWN, ENTITYID_UNKNOWN}){};
-  ReaderProxy(const Guid_t &guid, const LocatorIPv4 &loc)
-      : remoteReaderGuid(guid), remoteLocator(loc),
-        ackNackSet(), ackNackCount{0} {};
+  ReaderProxy() : remoteReaderGuid({GUIDPREFIX_UNKNOWN, ENTITYID_UNKNOWN}) {};
   ReaderProxy(const Guid_t &guid, const LocatorIPv4 &loc,
-              const LocatorIPv4 &mcastloc)
+              ReliabilityKind_t reliability = ReliabilityKind_t::RELIABLE,
+              DurabilityKind_t durability =
+                  DurabilityKind_t::TRANSIENT_LOCAL)
       : remoteReaderGuid(guid), remoteLocator(loc),
-        remoteMulticastLocator(mcastloc), ackNackSet(), ackNackCount{0} {};
+        reliabilityKind(reliability), durabilityKind(durability),
+        ackNackSet() {};
+  ReaderProxy(const Guid_t &guid, const LocatorIPv4 &loc,
+              const LocatorIPv4 &mcastloc,
+              ReliabilityKind_t reliability = ReliabilityKind_t::RELIABLE,
+              DurabilityKind_t durability =
+                  DurabilityKind_t::TRANSIENT_LOCAL)
+      : remoteReaderGuid(guid), remoteLocator(loc),
+        remoteMulticastLocator(mcastloc), reliabilityKind(reliability),
+        durabilityKind(durability), ackNackSet() {};
 };
 
 } // namespace rtps

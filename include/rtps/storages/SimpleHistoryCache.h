@@ -28,6 +28,10 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #include "rtps/config.h"
 #include "rtps/storages/CacheChange.h"
 
+#include <array>
+#include <type_traits>
+#include <utility>
+
 namespace rtps {
 
 /**
@@ -47,31 +51,42 @@ public:
     return it == m_tail;
   }
 
+  bool canAddChange() const {
+    return m_lastUsedSequenceNumber.high < INT32_MAX ||
+           m_lastUsedSequenceNumber.low < UINT32_MAX;
+  }
+
   const CacheChange *addChange(CacheChange::SerializerCallback func,
                               FragDataSize_t size) {
+    if (!func || size == 0) {
+      return nullptr;
+    }
     CacheChange change;
     change.kind = ChangeKind_t::ALIVE;
     change.sizeToBeSerialized = size;
-    change.serializerCallback = func;
-    change.sequenceNumber = ++m_lastUsedSequenceNumber;
-
-    CacheChange *place = &m_buffer[m_head];
-    incrementHead();
-
-    *place = std::move(change);
-    return place;
+    change.serializerCallback = std::move(func);
+    return commitPreparedChange(std::move(change));
   }
 
   const CacheChange *addChange(const uint8_t *data, DataSize_t size) {
+    if (data == nullptr || size == 0) {
+      return nullptr;
+    }
     CacheChange change;
     change.kind = ChangeKind_t::ALIVE;
-    change.data.reserve(size);
-    change.data.append(data, size);
-    change.sequenceNumber = ++m_lastUsedSequenceNumber;
+    if (!change.data.reserve(size) || !change.data.append(data, size)) {
+      return nullptr;
+    }
+    return commitPreparedChange(std::move(change));
+  }
 
+  const CacheChange *commitPreparedChange(CacheChange &&change) {
+    if (!change.isAdmissibleToHistory() || !canAddChange()) {
+      return nullptr;
+    }
+    change.sequenceNumber = ++m_lastUsedSequenceNumber;
     CacheChange *place = &m_buffer[m_head];
     incrementHead();
-
     *place = std::move(change);
     return place;
   }
@@ -81,12 +96,8 @@ public:
       return;
     }
 
-    if (getSeqNumMax() <= sn) { // We won't overrun head
-      m_head = m_tail;
-      return;
-    }
-
-    while (m_buffer[m_tail].sequenceNumber <= sn) {
+    while (m_head != m_tail && m_buffer[m_tail].sequenceNumber <= sn) {
+      m_buffer[m_tail] = CacheChange{};
       incrementTail();
     }
   }
@@ -107,7 +118,7 @@ public:
 
     // Diff is smaller than the size of the array -> max one overflow
     if (pos >= m_buffer.size()) {
-      pos -= m_buffer.size();
+      pos -= static_cast<uint16_t>(m_buffer.size());
     }
     return &m_buffer[pos];
   }
@@ -128,20 +139,59 @@ public:
     }
   }
 
+  const SequenceNumber_t &getLastUsedSequenceNumber() const {
+    return m_lastUsedSequenceNumber;
+  }
+
+  uint16_t getChangeCount() const {
+    if (m_head >= m_tail) {
+      return m_head - m_tail;
+    } else {
+      return static_cast<uint16_t>(m_buffer.size() - m_tail + m_head);
+    }
+  }
+
+  uint64_t getTotalDataBytes() const {
+    uint64_t total = 0;
+    uint16_t it = m_tail;
+    while (it != m_head) {
+      const CacheChange &change = m_buffer[it];
+      if (change.serializerCallback) {
+        total += change.sizeToBeSerialized;
+      } else {
+        total += change.data.spaceUsed();
+      }
+      incrementIterator(it);
+    }
+    return total;
+  }
+
+  uint64_t getOldestDataBytes(uint16_t count) const {
+    uint64_t total = 0;
+    uint16_t it = m_tail;
+    while (it != m_head && count-- != 0) {
+      const CacheChange &change = m_buffer[it];
+      total += change.serializerCallback ? change.sizeToBeSerialized
+                                         : change.data.spaceUsed();
+      incrementIterator(it);
+    }
+    return total;
+  }
+
 private:
   std::array<CacheChange, SIZE + 1> m_buffer{};
   uint16_t m_head = 0;
   uint16_t m_tail = 0;
-  static_assert(sizeof(SIZE) <= sizeof(m_head),
-                "Iterator is large enough for given size");
+  static_assert(SIZE < UINT16_MAX,
+                "History ring including its sentinel must fit uint16_t");
 
   SequenceNumber_t m_lastUsedSequenceNumber{0, 0};
 
   inline void incrementHead() {
     incrementIterator(m_head);
     if (m_head == m_tail) {
-      // Move without check
-      incrementIterator(m_tail); // drop one
+      m_buffer[m_tail] = CacheChange{};
+      incrementIterator(m_tail);
     }
   }
 

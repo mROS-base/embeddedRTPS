@@ -26,15 +26,27 @@ Author: i11 - Embedded Software, RWTH Aachen University
 #define RTPS_WRITERPROXY_H
 
 #include "rtps/common/types.h"
+#include "rtps/entities/LivelinessState.h"
+#include "rtps/entities/ReliabilityState.h"
 #include <rtps/common/Locator.h>
 
 namespace rtps {
 struct WriterProxy {
-  Guid_t remoteWriterGuid;
-  SequenceNumber_t expectedSN;
-  Count_t ackNackCount;
-  Count_t hbCount;
-  LocatorIPv4 remoteLocator;
+  Guid_t remoteWriterGuid = GUID_UNKNOWN;
+  SequenceNumber_t expectedSN{0, 1};
+  bool expectedSequenceExhausted = false;
+  SequenceNumber_t highestObservedSN = SEQUENCENUMBER_UNKNOWN;
+  Count_t ackNackCount{1};
+  Count_t hbCount{0};
+  bool hasHeartbeatCount = false;
+  bool heartbeatSolicitationOutstanding = false;
+  bool heartbeatSolicitationConfirmed = false;
+  LocatorIPv4 remoteLocator{};
+  // Liveliness kind and lease the remote Writer offers (TopicData), and its
+  // liveliness as seen by this Reader. offeredLeaseMs 0 means infinite.
+  uint32_t livelinessKind = 0;
+  uint32_t offeredLeaseMs = 0;
+  WriterLivelinessState liveliness{};
 
   WriterProxy() = default;
 
@@ -43,11 +55,26 @@ struct WriterProxy {
         expectedSN(SequenceNumber_t{0, 1}), ackNackCount{1}, hbCount{0},
         remoteLocator(loc) {}
 
+  WriterProxy(const Guid_t &guid, const LocatorIPv4 &loc,
+              uint32_t offeredLivelinessKind, uint32_t offeredLivelinessLeaseMs = 0)
+      : WriterProxy(guid, loc) {
+    livelinessKind = offeredLivelinessKind;
+    offeredLeaseMs = offeredLivelinessLeaseMs;
+  }
+
   // For now, we don't store any packets, so we just request all starting from
   // the next expected
-  SequenceNumberSet getMissing(const SequenceNumber_t & /*firstAvail*/,
+  SequenceNumberSet getMissing(const SequenceNumber_t &firstAvail,
                                const SequenceNumber_t &lastAvail) {
     SequenceNumberSet set;
+    if (expectedSequenceExhausted) {
+      set.base = expectedSN;
+      set.numBits = 0;
+      return set;
+    }
+    if (expectedSN < firstAvail) {
+      expectedSN = firstAvail;
+    }
     if (lastAvail < expectedSN) {
       set.base = expectedSN;
       set.numBits = 0;
@@ -62,7 +89,7 @@ struct WriterProxy {
 
   Count_t getNextAckNackCount() {
     const Count_t tmp = ackNackCount;
-    ++ackNackCount.value;
+    incrementCount(ackNackCount);
     return tmp;
   }
 };

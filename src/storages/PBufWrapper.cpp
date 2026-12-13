@@ -60,6 +60,9 @@ PBufWrapper::PBufWrapper(PBufWrapper &&other) noexcept {
 }
 
 PBufWrapper &PBufWrapper::operator=(const PBufWrapper &other) {
+  if (this == &other) {
+    return *this;
+  }
   copySimpleMembersAndResetBuffer(other);
 
   if (other.firstElement != nullptr) {
@@ -70,6 +73,9 @@ PBufWrapper &PBufWrapper::operator=(const PBufWrapper &other) {
 }
 
 PBufWrapper &PBufWrapper::operator=(PBufWrapper &&other) noexcept {
+  if (this == &other) {
+    return *this;
+  }
   copySimpleMembersAndResetBuffer(other);
 
   if (other.firstElement != nullptr) {
@@ -96,6 +102,9 @@ PBufWrapper::~PBufWrapper() {
 
 PBufWrapper PBufWrapper::deepCopy() const {
   PBufWrapper clone;
+  if (!isValid()) {
+    return clone;
+  }
   clone.copySimpleMembersAndResetBuffer(*this);
 
   // Decided not to use pbuf_clone because it prevents const
@@ -123,7 +132,7 @@ rtps::DataSize_t PBufWrapper::spaceUsed() const {
 }
 
 bool PBufWrapper::append(const uint8_t *data, DataSize_t length) {
-  if (data == nullptr) {
+  if (data == nullptr || !isValid() || length > m_freeSpace) {
     return false;
   }
 
@@ -137,7 +146,7 @@ bool PBufWrapper::append(const uint8_t *data, DataSize_t length) {
 }
 
 void PBufWrapper::append(PBufWrapper &&other) {
-  if (this == &other) {
+  if (this == &other || !other.isValid()) {
     return;
   }
   if (this->firstElement == nullptr) {
