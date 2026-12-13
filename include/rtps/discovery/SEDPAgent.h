@@ -80,7 +80,7 @@ private:
   Participant *m_part;
   sys_mutex_t m_mutex;
   bool m_mutexCreated = false;
-  uint8_t m_buffer[600]; // TODO check size, currently changed from 300 to 600
+  uint8_t m_buffer[2048]; // Jazzy SEDP carries type information and is larger than 600 B
                          // (FastDDS gives too many options)
   BuiltInEndpoints m_endpoints;
   /*
