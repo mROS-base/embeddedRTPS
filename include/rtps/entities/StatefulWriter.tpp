@@ -579,6 +579,8 @@ template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
   bool hasBestEffortReader = false;
   bool allEligibleReadersSent = true;
   uint32_t sentCount = 0;
+  // reached[index]: the DATA went out to Reader index.
+  std::array<bool, Config::NUM_READER_PROXIES_PER_WRITER> reached{};
   if (readerCount > 0) {
     // Normal path: send to all matched readers.
     for (uint32_t index = 0; index < readerCount; ++index) {
@@ -604,9 +606,33 @@ template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
         continue;
       }
       sent = true;
-      // Keep the Readers that got the DATA at the front of the snapshot.
-      // sentCount never passes index, so no unread entry is overwritten.
-      readers[sentCount++] = proxy;
+      reached[index] = true;
+    }
+    // A Reader that shares a multicast group with another one gets no
+    // datagram of its own: sendDataWRMulticast() returns true for it without
+    // sending. The DATA reached it only if the send for the group worked.
+    for (uint32_t index = 0; index < readerCount; ++index) {
+      const ReaderProxy &partner = readers[index];
+      if (!reached[index] || m_enforceUnicast || partner.useMulticast ||
+          !partner.suppressUnicast) {
+        continue;
+      }
+      bool groupReached = false;
+      for (uint32_t other = 0; other < readerCount; ++other) {
+        groupReached =
+            groupReached ||
+            (reached[other] && readers[other].useMulticast &&
+             readers[other].remoteMulticastLocator.getIp4Address().addr ==
+                 partner.remoteMulticastLocator.getIp4Address().addr);
+      }
+      reached[index] = groupReached;
+    }
+    // Keep the Readers that got the DATA at the front of the snapshot.
+    // sentCount never passes index, so no unread entry is overwritten.
+    for (uint32_t index = 0; index < readerCount; ++index) {
+      if (reached[index]) {
+        readers[sentCount++] = readers[index];
+      }
     }
   } else {
 #if RTPS_STATIC_PEER_DISCOVERY
