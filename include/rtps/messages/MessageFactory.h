@@ -68,8 +68,9 @@ bool addSubMessageInfoDST(Buffer &buffer, GuidPrefix_t &dst) {
   return serializeMessage(buffer, msg);
 }
 
+// INFO_TS with the given source timestamp.
 template <class Buffer>
-bool addSubMessageTimeStamp(Buffer &buffer, bool setInvalid = false) {
+bool addSubMessageTimeStamp(Buffer &buffer, const Time_t &timestamp) {
   SubmessageHeader header;
   header.submessageId = SubmessageKind::INFO_TS;
 
@@ -78,29 +79,36 @@ bool addSubMessageTimeStamp(Buffer &buffer, bool setInvalid = false) {
 #else
   header.flags = FLAG_BIG_ENDIAN;
 #endif
+  header.octetsToNextHeader = sizeof(Time_t);
 
-  if (setInvalid) {
-    header.flags |= FLAG_INVALIDATE;
-    header.octetsToNextHeader = 0;
-  } else {
-    header.octetsToNextHeader = sizeof(Time_t);
-  }
-
-  if (!serializeMessage(buffer, header)) {
+  if (!serializeMessage(buffer, header) ||
+      !buffer.reserve(header.octetsToNextHeader)) {
     return false;
   }
+  Time_t value = timestamp;
+  return buffer.append(reinterpret_cast<uint8_t *>(&value.seconds),
+                       sizeof(Time_t::seconds)) &&
+         buffer.append(reinterpret_cast<uint8_t *>(&value.fraction),
+                       sizeof(Time_t::fraction));
+}
 
+// INFO_TS with the current time, or one that invalidates the timestamp.
+template <class Buffer>
+bool addSubMessageTimeStamp(Buffer &buffer, bool setInvalid = false) {
   if (!setInvalid) {
-    if (!buffer.reserve(header.octetsToNextHeader)) {
-      return false;
-    }
-    Time_t now = getCurrentTimeStamp();
-    return buffer.append(reinterpret_cast<uint8_t *>(&now.seconds),
-                         sizeof(Time_t::seconds)) &&
-           buffer.append(reinterpret_cast<uint8_t *>(&now.fraction),
-                         sizeof(Time_t::fraction));
+    return addSubMessageTimeStamp(buffer, getCurrentTimeStamp());
   }
-  return true;
+  SubmessageHeader header;
+  header.submessageId = SubmessageKind::INFO_TS;
+
+#if IS_LITTLE_ENDIAN
+  header.flags = FLAG_LITTLE_ENDIAN;
+#else
+  header.flags = FLAG_BIG_ENDIAN;
+#endif
+  header.flags |= FLAG_INVALIDATE;
+  header.octetsToNextHeader = 0;
+  return serializeMessage(buffer, header);
 }
 
 template <class Buffer>

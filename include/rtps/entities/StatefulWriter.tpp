@@ -995,7 +995,8 @@ bool StatefulWriterT<NetworkDriver>::sendDataLocked(
       info.destPort = (Ip4Port_t)locator.port;
       if (!MessageFactory::addHeader(
               info.buffer, m_attributes.endpointGuid.prefix) ||
-          !MessageFactory::addSubMessageTimeStamp(info.buffer) ||
+          !MessageFactory::addSubMessageTimeStamp(
+              info.buffer, Time_t::fromMilliseconds(next->timestampMs)) ||
           !MessageFactory::addSubMessageDataFrag(
               info.buffer, fragData, false, next->sequenceNumber,
               fragment_start_number, nominal_fragment_size, sampleSize,
@@ -1021,7 +1022,8 @@ bool StatefulWriterT<NetworkDriver>::sendDataLocked(
     info.destPort = (Ip4Port_t)locator.port;
     if (!MessageFactory::addHeader(
             info.buffer, m_attributes.endpointGuid.prefix) ||
-        !MessageFactory::addSubMessageTimeStamp(info.buffer) ||
+        !MessageFactory::addSubMessageTimeStamp(
+            info.buffer, Time_t::fromMilliseconds(next->timestampMs)) ||
         !MessageFactory::addSubMessageData(
             info.buffer, next->data, false, next->sequenceNumber,
             m_attributes.endpointGuid.entityId,
@@ -1048,10 +1050,9 @@ bool StatefulWriterT<NetworkDriver>::sendDataWRMulticast(
     PacketInfo info;
     info.srcPort = m_packetInfo.srcPort;
 
-    const bool prefixBuilt =
-        MessageFactory::addHeader(
-            info.buffer, m_attributes.endpointGuid.prefix) &&
-        MessageFactory::addSubMessageTimeStamp(info.buffer);
+    // INFO_TS follows once the change, and so its write time, is known.
+    const bool prefixBuilt = MessageFactory::addHeader(
+        info.buffer, m_attributes.endpointGuid.prefix);
 
     // Deceide whether multicast or not
     if (reader.useMulticast) {
@@ -1125,7 +1126,9 @@ bool StatefulWriterT<NetworkDriver>::sendDataWRMulticast(
           fragmentInfo.destPort = info.destPort;
           if (!MessageFactory::addHeader(
                   fragmentInfo.buffer, m_attributes.endpointGuid.prefix) ||
-              !MessageFactory::addSubMessageTimeStamp(fragmentInfo.buffer) ||
+              !MessageFactory::addSubMessageTimeStamp(
+                  fragmentInfo.buffer,
+                  Time_t::fromMilliseconds(next->timestampMs)) ||
               !MessageFactory::addSubMessageDataFrag(
                   fragmentInfo.buffer, fragment, false,
                   next->sequenceNumber, fragmentStartNumber,
@@ -1144,6 +1147,8 @@ bool StatefulWriterT<NetworkDriver>::sendDataWRMulticast(
       }
 
       if (!prefixBuilt ||
+          !MessageFactory::addSubMessageTimeStamp(
+              info.buffer, Time_t::fromMilliseconds(next->timestampMs)) ||
           !MessageFactory::addSubMessageData(
               info.buffer, next->data, false, next->sequenceNumber,
               m_attributes.endpointGuid.entityId, reid)) {

@@ -43,7 +43,10 @@ struct CacheChange {
   typedef std::function<SerializedBuf(SerializerOperation)> SerializerCallback;
   SerializerCallback serializerCallback = nullptr;
   FragDataSize_t sizeToBeSerialized = 0;
-  uint32_t timestampMs = 0; // For Lifespan QoS: time of creation in ms
+  // Time the change was written, in ms. Used for Lifespan QoS and, by a
+  // StatefulWriter, as the source timestamp of every send and repair: a
+  // Fast DDS reader orders samples by source timestamp.
+  uint32_t timestampMs = 0;
 
   CacheChange() = default;
   CacheChange(ChangeKind_t kind, SequenceNumber_t sequenceNumber)
