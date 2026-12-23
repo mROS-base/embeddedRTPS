@@ -578,6 +578,9 @@ template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
   bool anyReaderMayReceive = false;
   bool hasBestEffortReader = false;
   bool allEligibleReadersSent = true;
+  uint32_t sentCount = 0;
+  // reached[index]: the DATA went out to Reader index.
+  std::array<bool, Config::NUM_READER_PROXIES_PER_WRITER> reached{};
   if (readerCount > 0) {
     // Normal path: send to all matched readers.
     for (uint32_t index = 0; index < readerCount; ++index) {
@@ -603,6 +606,33 @@ template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
         continue;
       }
       sent = true;
+      reached[index] = true;
+    }
+    // A Reader that shares a multicast group with another one gets no
+    // datagram of its own: sendDataWRMulticast() returns true for it without
+    // sending. The DATA reached it only if the send for the group worked.
+    for (uint32_t index = 0; index < readerCount; ++index) {
+      const ReaderProxy &partner = readers[index];
+      if (!reached[index] || m_enforceUnicast || partner.useMulticast ||
+          !partner.suppressUnicast) {
+        continue;
+      }
+      bool groupReached = false;
+      for (uint32_t other = 0; other < readerCount; ++other) {
+        groupReached =
+            groupReached ||
+            (reached[other] && readers[other].useMulticast &&
+             readers[other].remoteMulticastLocator.getIp4Address().addr ==
+                 partner.remoteMulticastLocator.getIp4Address().addr);
+      }
+      reached[index] = groupReached;
+    }
+    // Keep the Readers that got the DATA at the front of the snapshot.
+    // sentCount never passes index, so no unread entry is overwritten.
+    for (uint32_t index = 0; index < readerCount; ++index) {
+      if (reached[index]) {
+        readers[sentCount++] = readers[index];
+      }
     }
   } else {
 #if RTPS_STATIC_PEER_DISCOVERY
@@ -675,11 +705,16 @@ template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
     }
   } else if (readerCount == 0 || anyReaderMayReceive) {
     bool scheduleAfterEviction = false;
+    bool heartbeatAfterPartialSend = false;
     {
       Lock lock(m_mutex);
       if (m_transmissionHeld) {
         return;
       }
+      // The request stays pending: the retry sends its own HEARTBEAT.
+      heartbeatAfterPartialSend =
+          sentCount > 0 && m_heartbeatAfterDataPending &&
+          !(sequenceToSend < m_heartbeatFirstSequence);
       if (!sendSnapshotStillPending(
               m_nextSequenceNumberToSend, m_sendCursorExhausted,
               sequenceToSend)) {
@@ -696,6 +731,11 @@ template <class NetworkDriver> void StatefulWriterT<NetworkDriver>::progress() {
           --m_sendRetryCount;
         }
       }
+    }
+    // The Readers that got the DATA do not wait for the failed ones. Those get
+    // no HEARTBEAT yet, as it would announce a sample still to be sent.
+    if (heartbeatAfterPartialSend) {
+      sendLivelinessHeartbeat(readers.data(), sentCount);
     }
     if (scheduleAfterEviction) {
       if (mp_threadPool == nullptr || !mp_threadPool->addWorkload(this)) {
@@ -1286,7 +1326,19 @@ void StatefulWriterT<NetworkDriver>::assertLivelinessOnWireIfDue() {
 }
 
 template <class NetworkDriver>
-void StatefulWriterT<NetworkDriver>::sendLivelinessHeartbeat() {
+void StatefulWriterT<NetworkDriver>::sendLivelinessHeartbeat(
+    const ReaderProxy *targets, uint32_t targetCount) {
+  const auto isTarget = [targets, targetCount](const ReaderProxy &proxy) {
+    if (targets == nullptr) {
+      return true;
+    }
+    for (uint32_t index = 0; index < targetCount; ++index) {
+      if (targets[index].remoteReaderGuid == proxy.remoteReaderGuid) {
+        return true;
+      }
+    }
+    return false;
+  };
   // Any HEARTBEAT asserts this Writer at the Reader. The L flag means a
   // manual assertion (RTPS 8.3.7.5) and is set only for MANUAL_BY_TOPIC
   // Writers; AUTOMATIC Writers are also covered by participant messages.
@@ -1303,7 +1355,7 @@ void StatefulWriterT<NetworkDriver>::sendLivelinessHeartbeat() {
     }
     for (const auto &proxy : m_proxies) {
       if (readerUsesReliabilityProtocol(proxy.reliabilityKind) &&
-          readerCount < readers.size()) {
+          isTarget(proxy) && readerCount < readers.size()) {
         readers[readerCount++] = proxy;
       }
     }
