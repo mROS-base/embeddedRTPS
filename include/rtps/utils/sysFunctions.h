@@ -30,12 +30,7 @@ Author: i11 - Embedded Software, RWTH Aachen University
 
 namespace rtps {
 inline Time_t getCurrentTimeStamp() {
-  Time_t now;
-  // TODO FIX
-  uint32_t nowMs = sys_now();
-  now.seconds = (int32_t)nowMs / 1000;
-  now.fraction = ((nowMs % 1000) / 1000);
-  return now;
+  return Time_t::fromMilliseconds(sys_now());
 }
 
 inline uint32_t getCurrentTimeMs() {

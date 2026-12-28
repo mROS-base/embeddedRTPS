@@ -158,6 +158,15 @@ struct Time_t {
     auto fraction = static_cast<uint32_t>(ns * factor);
     return Time_t{s, fraction};
   }
+
+  // A millisecond count (here: since system start) as RTPS time. Every
+  // uint32_t value fits: the seconds stay below 2^31.
+  static Time_t fromMilliseconds(uint32_t ms) {
+    constexpr uint32_t msPerSecond = 1000;
+    const uint64_t remainderMs = ms % msPerSecond;
+    return Time_t{static_cast<int32_t>(ms / msPerSecond),
+                  static_cast<uint32_t>((remainderMs << 32) / msPerSecond)};
+  }
 };
 
 struct VendorId_t {
