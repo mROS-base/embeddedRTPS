@@ -221,7 +221,8 @@ private:
   // They are for sequences in [first, last] that progress() has not yet sent:
   // a HEARTBEAT follows every DATA in that range that goes out, so a change
   // that is being sent while a newer one replaces it keeps its HEARTBEAT.
-  // Guarded by m_mutex.
+  // When the DATA reaches only some Readers, those get their HEARTBEAT at once
+  // and the request stays for the retry. Guarded by m_mutex.
   bool m_heartbeatAfterDataPending = false;
   SequenceNumber_t m_heartbeatFirstSequence = SEQUENCENUMBER_UNKNOWN;
   SequenceNumber_t m_heartbeatLastSequence = SEQUENCENUMBER_UNKNOWN;
@@ -256,7 +257,9 @@ private:
   uint32_t m_livelinessLeaseMs = 0;
   bool m_hasAssertedLivelinessOnWire = false;
   uint32_t m_lastLivelinessOnWireMs = 0;
-  void sendLivelinessHeartbeat();
+  // Sent to every Reliable matched Reader, or only to those in targets.
+  void sendLivelinessHeartbeat(const ReaderProxy *targets = nullptr,
+                               uint32_t targetCount = 0);
   uint32_t m_maxSamples = 0;
   uint32_t m_maxBytes = 0;
   uint32_t m_publishAttemptCount = 0;
